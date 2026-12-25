@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.18)
+## v0.19 (2026-12-26)
 
 - **Collapsible ReplayGain settings & cleaner scan UI:** made the **ReplayGain** section collapsible (`▾`/`▴`), defaulted mode to **Track (recommended)** and without-RG preamp to **+0.0 dB**, added a `?` help toggle explaining **Auto** mode, added metadata-tagging guidance notes, and redesigned the scan type selector as a segmented toggle grouped with equal-width **Scan Missing** / **Rescan All** buttons.
 
