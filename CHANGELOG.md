@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.13)
+## v0.14 (2026-12-25)
 
 - **Star tracks & YouTube-style playlists:** tap the star next to any track (in **Library** or on **Player**) to save it to your latest used playlist (**Favorites** by default), or hold the star to pick a different playlist, create a new one, or rename **Favorites** into custom playlists. Filter by **★ Starred** or any custom playlist in **Library** and Android Auto.
 - **Explicit default download path & mid-move fallback:** **Library** and **Settings → Music Folder** now display the exact default download folder (`App-private storage (/data/user/0/com.barkbark.musicplayer/files/music)`), and **Move Music…** adds crash-journal recovery and mid-move error rollback so your original music folder stays intact if a move is interrupted.
