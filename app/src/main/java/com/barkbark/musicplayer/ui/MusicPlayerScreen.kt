@@ -158,6 +158,7 @@ fun BarkBarkMusicRoot(
     var pendingDeleteTrackId by remember { mutableStateOf<String?>(null) }
     var deleteBusy by remember { mutableStateOf(false) }
     var deleteStatus by remember { mutableStateOf<String?>(null) }
+    var showChangeFolderDialog by remember { mutableStateOf(false) }
 
     fun confirmDeleteTrackOnJarvis(track: Track) {
         if (deleteBusy || syncBusy || folderBusy) return
@@ -482,6 +483,38 @@ fun BarkBarkMusicRoot(
         )
     }
 
+    if (showChangeFolderDialog) {
+        val currentBackend = MusicFolderManager.backendFor(context, settings.musicFolderUri)
+        val defaultBackend = MusicFolderManager.backendFor(context, "")
+        ChangeMusicFolderDialog(
+            currentDisplayPath = currentBackend.displayPath,
+            isUsingPrivateStorage = currentBackend.isDefault,
+            privateStoragePath = defaultBackend.rootIdentifier.removePrefix("file:"),
+            trackCount = library.tracks.size,
+            onMoveToPickedFolder = {
+                showChangeFolderDialog = false
+                onPickMusicFolder { uri ->
+                    if (uri != null) runMoveMusicFolder(uri.toString())
+                }
+            },
+            onSwitchToPickedFolder = {
+                showChangeFolderDialog = false
+                onPickMusicFolder { uri ->
+                    if (uri != null) runChooseMusicFolder(uri.toString())
+                }
+            },
+            onMoveToPrivateStorage = {
+                showChangeFolderDialog = false
+                runMoveMusicFolder("")
+            },
+            onSwitchToPrivateStorage = {
+                showChangeFolderDialog = false
+                runChooseMusicFolder("")
+            },
+            onDismiss = { showChangeFolderDialog = false },
+        )
+    }
+
     Scaffold(
         containerColor = BarkBarkColors.Background,
         topBar = {
@@ -607,18 +640,7 @@ fun BarkBarkMusicRoot(
                     folderBusy = folderBusy,
                     folderFraction = folderFraction,
                     folderStatus = folderStatus,
-                    onChooseMusicFolder = {
-                        onPickMusicFolder { uri ->
-                            if (uri != null) runChooseMusicFolder(uri.toString())
-                        }
-                    },
-                    onMoveMusicFolder = {
-                        onPickMusicFolder { uri ->
-                            if (uri != null) runMoveMusicFolder(uri.toString())
-                        }
-                    },
-                    onUseDefaultFolder = { runChooseMusicFolder("") },
-                    onMoveToDefaultFolder = { runMoveMusicFolder("") },
+                    onOpenChangeFolder = { showChangeFolderDialog = true },
                     onSyncNow = ::runSync,
                     onScanDevice = ::runDeviceReplayGainScan,
                     onCancelScan = { scanJob?.cancel() },
@@ -762,6 +784,115 @@ private fun StarPlaylistPickerDialog(
             TextButton(onClick = onDismiss) { Text("Done") }
         },
     )
+}
+
+@Composable
+private fun ChangeMusicFolderDialog(
+    currentDisplayPath: String,
+    isUsingPrivateStorage: Boolean,
+    privateStoragePath: String,
+    trackCount: Int,
+    onMoveToPickedFolder: () -> Unit,
+    onSwitchToPickedFolder: () -> Unit,
+    onMoveToPrivateStorage: () -> Unit,
+    onSwitchToPrivateStorage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BarkBarkColors.Surface,
+        titleContentColor = BarkBarkColors.TextHeading,
+        textContentColor = BarkBarkColors.TextPrimary,
+        title = { Text("Change Music Folder", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Current: $currentDisplayPath ($trackCount track${if (trackCount == 1) "" else "s"})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
+                )
+
+                FolderOptionCard(
+                    title = "Move current music to a folder\u2026",
+                    subtitle = "Pick a phone/SD folder and move your $trackCount song(s) there.",
+                    primary = true,
+                    onClick = onMoveToPickedFolder,
+                )
+
+                FolderOptionCard(
+                    title = "Open another folder (don't move files)\u2026",
+                    subtitle = "Pick a folder that already has music; leaves current files where they are.",
+                    onClick = onSwitchToPickedFolder,
+                )
+
+                if (!isUsingPrivateStorage) {
+                    HorizontalDivider(color = BarkBarkColors.Border)
+                    Text(
+                        text = "Built-in private app storage (hidden from phone file managers):",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BarkBarkColors.TextMuted,
+                    )
+                    FolderOptionCard(
+                        title = "Move current music into private app storage",
+                        subtitle = "Moves your $trackCount song(s) out of the visible folder back inside the app ($privateStoragePath).",
+                        onClick = onMoveToPrivateStorage,
+                    )
+                    FolderOptionCard(
+                        title = "Switch to private app storage (don't move files)",
+                        subtitle = "Leaves your songs untouched in the current folder and points the app back to private app storage.",
+                        onClick = onSwitchToPrivateStorage,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun FolderOptionCard(
+    title: String,
+    subtitle: String,
+    primary: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = if (primary) BarkBarkColors.AccentDim.copy(alpha = 0.5f) else BarkBarkColors.SurfaceElevated,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (primary) BarkBarkColors.Accent else BarkBarkColors.Border,
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = BarkBarkColors.TextHeading,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = BarkBarkColors.TextMuted,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1431,10 +1562,7 @@ private fun SettingsTab(
     folderBusy: Boolean,
     folderFraction: Float,
     folderStatus: String?,
-    onChooseMusicFolder: () -> Unit,
-    onMoveMusicFolder: () -> Unit,
-    onUseDefaultFolder: () -> Unit,
-    onMoveToDefaultFolder: () -> Unit,
+    onOpenChangeFolder: () -> Unit,
     onSyncNow: () -> Unit,
     onScanDevice: (Boolean) -> Unit,
     onCancelScan: () -> Unit,
@@ -1446,9 +1574,6 @@ private fun SettingsTab(
 
     val currentBackend = remember(settings.musicFolderUri) {
         MusicFolderManager.backendFor(context, settings.musicFolderUri)
-    }
-    val defaultBackend = remember {
-        MusicFolderManager.backendFor(context, "")
     }
     val totalLibraryBytes = remember(library.tracks) {
         library.tracks.sumOf { it.size.coerceAtLeast(0L) }
@@ -1471,7 +1596,7 @@ private fun SettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // 0. Music Folder (explicitly shows exact default path + choose/move with safe fallback)
+        // 0. Music Folder (one clear "Change Music Folder…" button opening an explicit action dialog)
         SettingsCard("Music Folder") {
             Text(
                 text = currentBackend.displayPath,
@@ -1479,54 +1604,26 @@ private fun SettingsTab(
                 color = BarkBarkColors.TextHeading,
                 fontWeight = FontWeight.Medium,
             )
-            if (currentBackend.isDefault) {
-                Text(
-                    text = "Default app-private folder (hidden from phone file apps). Use Move Music\u2026 to move tracks into a visible folder like Music/BarkBark.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BarkBarkColors.TextMuted,
-                )
-            } else {
-                Text(
-                    text = "Default download location: ${defaultBackend.displayPath}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BarkBarkColors.TextMuted,
-                )
-            }
+            Text(
+                text = if (currentBackend.isDefault) {
+                    "Hidden private app storage (invisible in phone file managers). Tap below to move your songs to a visible folder like Music/BarkBark."
+                } else {
+                    "Visible custom folder on your phone. Synced songs save directly here."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = BarkBarkColors.TextMuted,
+            )
             Text(
                 text = "${library.tracks.size} track(s) \u2022 ${formatBytes(totalLibraryBytes)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = BarkBarkColors.TextMuted,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onChooseMusicFolder,
-                    enabled = !anyBusy,
-                ) {
-                    Text("Choose Folder")
-                }
-                Button(
-                    onClick = onMoveMusicFolder,
-                    enabled = !anyBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
-                ) {
-                    Text("Move Music\u2026")
-                }
-            }
-            if (settings.musicFolderUri.isNotBlank()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        onClick = onUseDefaultFolder,
-                        enabled = !anyBusy,
-                    ) {
-                        Text("Use Default")
-                    }
-                    TextButton(
-                        onClick = onMoveToDefaultFolder,
-                        enabled = !anyBusy,
-                    ) {
-                        Text("Move to Default")
-                    }
-                }
+            Button(
+                onClick = onOpenChangeFolder,
+                enabled = !anyBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+            ) {
+                Text("Change Music Folder\u2026")
             }
             if (folderBusy) {
                 if (folderFraction in 0f..1f) {
