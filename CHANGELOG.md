@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.15)
+## v0.16 (2026-12-25)
 
 - **Clearer Music Folder selector:** replaced the four separate folder buttons (`Choose Folder`, `Move Music…`, `Use Default`, `Move to Default`) with one **Change Music Folder…** dialog where every option states in plain words whether it **moves your current songs** or **opens another folder without moving files** (including hiding your music back inside private app storage).
 
