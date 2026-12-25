@@ -2,6 +2,7 @@ package com.barkbark.musicplayer.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,6 +72,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.barkbark.musicplayer.MusicPlayerApp
+import com.barkbark.musicplayer.data.MusicFolderManager
 import com.barkbark.musicplayer.model.LibrarySnapshot
 import com.barkbark.musicplayer.model.PlayerSettings
 import com.barkbark.musicplayer.model.ReplayGainMode
@@ -88,6 +90,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,6 +109,7 @@ fun BarkBarkMusicRoot(
     app: MusicPlayerApp,
     controller: PlayerControllerHolder,
     onRequestBluetoothPermission: () -> Unit,
+    onPickMusicFolder: ((Uri?) -> Unit) -> Unit,
 ) {
     val settings by app.settingsStore.settings.collectAsStateWithLifecycle()
     val library by app.libraryStore.library.collectAsStateWithLifecycle()
@@ -132,8 +136,12 @@ fun BarkBarkMusicRoot(
     var scanStatus by remember { mutableStateOf<String?>(null) }
     var scanFraction by remember { mutableFloatStateOf(0f) }
 
+    var folderBusy by remember { mutableStateOf(false) }
+    var folderStatus by remember { mutableStateOf<String?>(null) }
+    var folderFraction by remember { mutableFloatStateOf(-1f) }
+
     fun runSync() {
-        if (syncBusy) return
+        if (syncBusy || folderBusy) return
         val cfg = app.settingsStore.current
         if (cfg.serverUrl.isBlank()) {
             syncStatus = "Set your PC Tailscale Server URL in Settings first."
@@ -144,26 +152,30 @@ fun BarkBarkMusicRoot(
         syncStatus = "Connecting to PC server\u2026"
         scope.launch {
             try {
-                val res = withContext(Dispatchers.IO) {
-                    SyncClient().syncNow(
-                        serverUrl = cfg.serverUrl,
-                        token = cfg.syncToken,
-                        libraryStore = app.libraryStore,
-                        onProgress = { p ->
-                            val frac = if (p.totalToDownload > 0) {
-                                p.completedFiles.toFloat() / p.totalToDownload
-                            } else 1f
-                            val msg = if (p.currentFileName.isNotBlank()) {
-                                "Downloading ${p.completedFiles + 1}/${p.totalToDownload}: ${p.currentFileName}"
-                            } else {
-                                "Finishing sync\u2026"
-                            }
-                            scope.launch(Dispatchers.Main.immediate) {
-                                syncFraction = frac
-                                syncStatus = msg
-                            }
-                        },
-                    )
+                val res = app.storageMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        SyncClient().syncNow(
+                            serverUrl = cfg.serverUrl,
+                            token = cfg.syncToken,
+                            libraryStore = app.libraryStore,
+                            storage = app.currentMusicStorage(),
+                            context = app,
+                            onProgress = { p ->
+                                val frac = if (p.totalToDownload > 0) {
+                                    p.completedFiles.toFloat() / p.totalToDownload
+                                } else 1f
+                                val msg = if (p.currentFileName.isNotBlank()) {
+                                    "Downloading ${p.completedFiles + 1}/${p.totalToDownload}: ${p.currentFileName}"
+                                } else {
+                                    "Finishing sync\u2026"
+                                }
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    syncFraction = frac
+                                    syncStatus = msg
+                                }
+                            },
+                        )
+                    }
                 }
                 syncStatus = "Synced ${res.totalTracks} tracks (${res.downloaded} new, ${res.skippedUpToDate} up to date)."
             } catch (e: Exception) {
@@ -175,7 +187,7 @@ fun BarkBarkMusicRoot(
     }
 
     fun runDeviceReplayGainScan(forceRescan: Boolean) {
-        if (scanJob?.isActive == true) return
+        if (scanJob?.isActive == true || folderBusy) return
         val tracks = app.libraryStore.current.tracks
         if (tracks.isEmpty()) {
             scanStatus = "No synced tracks to scan."
@@ -188,6 +200,7 @@ fun BarkBarkMusicRoot(
                 val scanned = AndroidReplayGainScanner.scanTracks(
                     tracks = tracks,
                     forceRescan = forceRescan,
+                    context = app,
                     onProgress = { p ->
                         val frac = if (p.total > 0) p.completed.toFloat() / p.total else 1f
                         val msg = if (p.currentTrackTitle.isNotBlank()) {
@@ -215,6 +228,97 @@ fun BarkBarkMusicRoot(
                 scanStatus = "Scan stopped: ${e.message ?: "error"}"
             } finally {
                 scanJob = null
+            }
+        }
+    }
+
+    fun runChooseMusicFolder(targetUriString: String) {
+        if (folderBusy || syncBusy || scanJob?.isActive == true) return
+        val trimmed = targetUriString.trim()
+        if (trimmed == app.settingsStore.current.musicFolderUri.trim()) {
+            folderStatus = "Already using this folder."
+            return
+        }
+        val resume = controller.pauseForFolderChange()
+        folderBusy = true
+        folderFraction = -1f
+        folderStatus = "Loading music folder\u2026"
+        scope.launch {
+            try {
+                val res = app.storageMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        val backend = MusicFolderManager.backendFor(app, trimmed)
+                        val chosen = MusicFolderManager.chooseFolder(
+                            newBackend = backend,
+                            libraryStore = app.libraryStore,
+                            context = app,
+                        )
+                        app.settingsStore.update { it.copy(musicFolderUri = trimmed) }
+                        chosen
+                    }
+                }
+                controller.reloadAfterFolderChange(resume)
+                folderStatus = "Music folder set to ${res.displayPath} (${res.trackCount} track(s))."
+            } catch (e: Exception) {
+                controller.reloadAfterFolderChange(resume)
+                folderStatus = "Could not switch folder: ${e.message}"
+            } finally {
+                folderBusy = false
+            }
+        }
+    }
+
+    fun runMoveMusicFolder(targetUriString: String) {
+        if (folderBusy || syncBusy || scanJob?.isActive == true) return
+        val trimmed = targetUriString.trim()
+        if (trimmed == app.settingsStore.current.musicFolderUri.trim()) {
+            folderStatus = "Music folder is already at that location."
+            return
+        }
+        val resume = controller.pauseForFolderChange()
+        folderBusy = true
+        folderFraction = 0f
+        folderStatus = "Preparing to move music\u2026"
+        scope.launch {
+            try {
+                val res = app.storageMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        val srcBackend = app.currentMusicStorage()
+                        val dstBackend = MusicFolderManager.backendFor(app, trimmed)
+                        val moved = MusicFolderManager.moveMusicFolder(
+                            sourceBackend = srcBackend,
+                            destBackend = dstBackend,
+                            libraryStore = app.libraryStore,
+                            context = app,
+                            onProgress = { p ->
+                                val frac = if (p.totalFiles > 0) p.completedFiles.toFloat() / p.totalFiles else 1f
+                                val msg = if (p.currentFileName.isNotBlank()) {
+                                    "Moving ${p.completedFiles + 1}/${p.totalFiles}: ${p.currentFileName}"
+                                } else {
+                                    "Finishing move\u2026"
+                                }
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    folderFraction = frac
+                                    folderStatus = msg
+                                }
+                            },
+                        )
+                        app.settingsStore.update { it.copy(musicFolderUri = trimmed) }
+                        moved
+                    }
+                }
+                controller.reloadAfterFolderChange(resume)
+                val count = res.movedTracks + res.movedExtraFiles
+                folderStatus = if (count > 0) {
+                    "Moved $count file(s) (${formatBytes(res.totalBytesMoved)}) to ${res.displayPath}."
+                } else {
+                    "Music folder moved to ${res.displayPath}."
+                }
+            } catch (e: Exception) {
+                controller.reloadAfterFolderChange(resume)
+                folderStatus = "Move failed: ${e.message}"
+            } finally {
+                folderBusy = false
             }
         }
     }
@@ -295,7 +399,7 @@ fun BarkBarkMusicRoot(
                     library = library,
                     selectedPlaylistId = selectedPlaylistId,
                     currentTrackId = playback.currentTrackId,
-                    syncBusy = syncBusy,
+                    syncBusy = syncBusy || folderBusy,
                     syncFraction = syncFraction,
                     syncStatus = syncStatus,
                     scanBusy = scanJob?.isActive == true,
@@ -318,6 +422,21 @@ fun BarkBarkMusicRoot(
                     syncStatus = syncStatus,
                     scanBusy = scanJob?.isActive == true,
                     scanStatus = scanStatus,
+                    folderBusy = folderBusy,
+                    folderFraction = folderFraction,
+                    folderStatus = folderStatus,
+                    onChooseMusicFolder = {
+                        onPickMusicFolder { uri ->
+                            if (uri != null) runChooseMusicFolder(uri.toString())
+                        }
+                    },
+                    onMoveMusicFolder = {
+                        onPickMusicFolder { uri ->
+                            if (uri != null) runMoveMusicFolder(uri.toString())
+                        }
+                    },
+                    onUseDefaultFolder = { runChooseMusicFolder("") },
+                    onMoveToDefaultFolder = { runMoveMusicFolder("") },
                     onSyncNow = ::runSync,
                     onScanDevice = ::runDeviceReplayGainScan,
                     onCancelScan = { scanJob?.cancel() },
@@ -750,6 +869,13 @@ private fun SettingsTab(
     syncStatus: String?,
     scanBusy: Boolean,
     scanStatus: String?,
+    folderBusy: Boolean,
+    folderFraction: Float,
+    folderStatus: String?,
+    onChooseMusicFolder: () -> Unit,
+    onMoveMusicFolder: () -> Unit,
+    onUseDefaultFolder: () -> Unit,
+    onMoveToDefaultFolder: () -> Unit,
     onSyncNow: () -> Unit,
     onScanDevice: (Boolean) -> Unit,
     onCancelScan: () -> Unit,
@@ -758,6 +884,14 @@ private fun SettingsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val library by app.libraryStore.library.collectAsStateWithLifecycle()
+
+    val currentFolderDisplay = remember(settings.musicFolderUri) {
+        MusicFolderManager.backendFor(context, settings.musicFolderUri).displayPath
+    }
+    val totalLibraryBytes = remember(library.tracks) {
+        library.tracks.sumOf { it.size.coerceAtLeast(0L) }
+    }
+    val anyBusy = syncBusy || scanBusy || folderBusy
 
     var serverUrl by remember(settings.serverUrl) { mutableStateOf(settings.serverUrl) }
     var syncToken by remember(settings.syncToken) { mutableStateOf(settings.syncToken) }
@@ -775,6 +909,69 @@ private fun SettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        // 0. Music Folder (Choose folder or Move music folder with files inside)
+        SettingsCard("Music Folder") {
+            Text(
+                text = currentFolderDisplay,
+                style = MaterialTheme.typography.bodyMedium,
+                color = BarkBarkColors.TextHeading,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "${library.tracks.size} track(s) \u2022 ${formatBytes(totalLibraryBytes)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = BarkBarkColors.TextMuted,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onChooseMusicFolder,
+                    enabled = !anyBusy,
+                ) {
+                    Text("Choose Folder")
+                }
+                Button(
+                    onClick = onMoveMusicFolder,
+                    enabled = !anyBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                ) {
+                    Text("Move Music\u2026")
+                }
+            }
+            if (settings.musicFolderUri.isNotBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = onUseDefaultFolder,
+                        enabled = !anyBusy,
+                    ) {
+                        Text("Use Default")
+                    }
+                    TextButton(
+                        onClick = onMoveToDefaultFolder,
+                        enabled = !anyBusy,
+                    ) {
+                        Text("Move to Default")
+                    }
+                }
+            }
+            if (folderBusy) {
+                if (folderFraction in 0f..1f) {
+                    LinearProgressIndicator(
+                        progress = { folderFraction },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = BarkBarkColors.Accent,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = BarkBarkColors.Accent,
+                    )
+                }
+            }
+            folderStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+            }
+        }
+
         // 1. BarkBark Jarvis / PC Sync Server (Tailscale / LAN)
         SettingsCard("BarkBark Jarvis / PC Sync Server") {
             Text(
@@ -1097,4 +1294,14 @@ private fun formatDuration(ms: Long): String {
     val min = totalSec / 60L
     val sec = totalSec % 60L
     return "%d:%02d".format(min, sec)
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
 }

@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.12)
+
+- **Choose & move music folder:** pick any phone or SD-card folder via Settings → **Music Folder** (**Choose Folder** to switch folders and index existing music/playlists inside, or **Move Music…** / **Move to Default** to move your current music folder and all tracks inside with non-destructive verification and preserved playlists/ReplayGain).
+
 ## v0.12 (2026-12-25)
 
 - **Fixed startup crash in release APK:** preserved Room, AndroidX Startup, and WorkManager constructors under R8 minification so `WorkDatabase_Impl` and `SyncWorker` initialize cleanly on launch.

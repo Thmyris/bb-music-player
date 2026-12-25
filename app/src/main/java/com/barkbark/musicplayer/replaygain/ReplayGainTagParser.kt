@@ -1,10 +1,16 @@
 package com.barkbark.musicplayer.replaygain
 
+import android.content.Context
+import android.net.Uri
 import com.barkbark.musicplayer.model.ReplayGainInfo
+import java.io.Closeable
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -18,16 +24,88 @@ import java.util.Locale
  */
 object ReplayGainTagParser {
 
+    private interface SeekableInput : Closeable {
+        val length: Long
+        var position: Long
+        fun readFully(dst: ByteArray)
+        fun readInt(): Int
+    }
+
+    private class RafSeekableInput(private val raf: RandomAccessFile) : SeekableInput {
+        override val length: Long get() = raf.length()
+        override var position: Long
+            get() = raf.filePointer
+            set(value) = raf.seek(value)
+        override fun readFully(dst: ByteArray) = raf.readFully(dst)
+        override fun readInt(): Int = raf.readInt()
+        override fun close() = raf.close()
+    }
+
+    private class ChannelSeekableInput(
+        private val fis: FileInputStream,
+        private val pfd: Closeable,
+    ) : SeekableInput {
+        private val ch: FileChannel = fis.channel
+        override val length: Long get() = ch.size()
+        override var position: Long
+            get() = ch.position()
+            set(value) {
+                ch.position(value)
+            }
+
+        override fun readFully(dst: ByteArray) {
+            val buf = ByteBuffer.wrap(dst)
+            while (buf.hasRemaining()) {
+                val n = ch.read(buf)
+                if (n < 0) throw EOFException()
+            }
+        }
+
+        override fun readInt(): Int {
+            val b = ByteArray(4)
+            readFully(b)
+            return bigEndianInt(b, 0)
+        }
+
+        override fun close() {
+            runCatching { fis.close() }
+            runCatching { pfd.close() }
+        }
+    }
+
     fun parseFile(file: File): ReplayGainInfo? {
         if (!file.isFile || file.length() < 12) return null
         val ext = file.extension.lowercase(Locale.US)
+        return parseFromProvider(ext) { RafSeekableInput(RandomAccessFile(file, "r")) }
+    }
+
+    fun parseLocation(context: Context?, location: String, pathHint: String = ""): ReplayGainInfo? {
+        if (!location.startsWith("content://")) {
+            return parseFile(File(location))
+        }
+        if (context == null) return null
+        val ext = pathHint.substringAfterLast('/').substringAfterLast('.', "")
+            .takeIf { pathHint.substringAfterLast('/').contains('.') }
+            .orEmpty()
+            .lowercase(Locale.US)
+        return parseFromProvider(ext) {
+            val pfd = context.contentResolver.openFileDescriptor(Uri.parse(location), "r")
+                ?: throw EOFException("Cannot open descriptor")
+            ChannelSeekableInput(FileInputStream(pfd.fileDescriptor), pfd)
+        }
+    }
+
+    private fun parseFromProvider(ext: String, opener: () -> SeekableInput): ReplayGainInfo? {
         return try {
             val primary = when (ext) {
-                "flac" -> parseFlac(file)
-                "ogg", "oga", "opus" -> parseOgg(file)
-                "mp3" -> parseId3v2(file) ?: parseApeV2(file)
-                "m4a", "mp4", "aac" -> parseMp4(file)
-                else -> parseId3v2(file) ?: parseFlac(file) ?: parseOgg(file) ?: parseApeV2(file)
+                "flac" -> opener().use { parseFlac(it) }
+                "ogg", "oga", "opus" -> opener().use { parseOgg(it) }
+                "mp3" -> opener().use { parseId3v2(it) } ?: opener().use { parseApeV2(it) }
+                "m4a", "mp4", "aac" -> opener().use { parseMp4(it) }
+                else -> opener().use { parseId3v2(it) }
+                    ?: opener().use { parseFlac(it) }
+                    ?: opener().use { parseOgg(it) }
+                    ?: opener().use { parseApeV2(it) }
             }
             primary?.takeIf { it.hasAnyGain() || it.trackPeak != null || it.albumPeak != null }
         } catch (_: Exception) {
@@ -86,36 +164,36 @@ object ReplayGainTagParser {
         )
     }
 
-    private fun parseFlac(file: File): ReplayGainInfo? {
-        RandomAccessFile(file, "r").use { raf ->
-            val magic = ByteArray(4)
-            raf.readFully(magic)
-            if (String(magic, StandardCharsets.US_ASCII) != "fLaC") return null
+    private fun parseFlac(raf: SeekableInput): ReplayGainInfo? {
+        if (raf.length < 12) return null
+        val magic = ByteArray(4)
+        raf.readFully(magic)
+        if (String(magic, StandardCharsets.US_ASCII) != "fLaC") return null
 
-            var isLast = false
-            while (!isLast && raf.filePointer + 4 <= raf.length()) {
-                val header = raf.readInt()
-                isLast = (header ushr 31) != 0
-                val blockType = (header ushr 24) and 0x7F
-                val blockLen = header and 0x00FFFFFF
-                if (blockLen < 0 || raf.filePointer + blockLen > raf.length()) break
-                if (blockType == 4 && blockLen <= 4 * 1024 * 1024) {
-                    val data = ByteArray(blockLen)
-                    raf.readFully(data)
-                    return fromTagMap(parseVorbisCommentBlock(data, 0), "flac")
-                } else {
-                    raf.seek(raf.filePointer + blockLen)
-                }
+        var isLast = false
+        while (!isLast && raf.position + 4 <= raf.length) {
+            val header = raf.readInt()
+            isLast = (header ushr 31) != 0
+            val blockType = (header ushr 24) and 0x7F
+            val blockLen = header and 0x00FFFFFF
+            if (blockLen < 0 || raf.position + blockLen > raf.length) break
+            if (blockType == 4 && blockLen <= 4 * 1024 * 1024) {
+                val data = ByteArray(blockLen)
+                raf.readFully(data)
+                return fromTagMap(parseVorbisCommentBlock(data, 0), "flac")
+            } else {
+                raf.position += blockLen
             }
         }
         return null
     }
 
-    private fun parseOgg(file: File): ReplayGainInfo? {
+    private fun parseOgg(input: SeekableInput): ReplayGainInfo? {
+        if (input.length < 12) return null
         // Read up to first 256 KB of Ogg pages to locate VorbisComment / OpusTags packet
-        val maxRead = minOf(file.length(), 256L * 1024L).toInt()
+        val maxRead = minOf(input.length, 256L * 1024L).toInt()
         val bytes = ByteArray(maxRead)
-        RandomAccessFile(file, "r").use { it.readFully(bytes) }
+        input.readFully(bytes)
 
         val opusMarker = "OpusTags".toByteArray(StandardCharsets.US_ASCII)
         val opusIdx = indexOf(bytes, opusMarker)
@@ -155,64 +233,63 @@ object ReplayGainTagParser {
         return result
     }
 
-    private fun parseId3v2(file: File): ReplayGainInfo? {
-        RandomAccessFile(file, "r").use { raf ->
-            val header = ByteArray(10)
-            raf.readFully(header)
-            if (header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
-                return null
-            }
-            val major = header[3].toInt() and 0xFF
-            val flags = header[5].toInt() and 0xFF
-            val tagSize = syncSafeInt(header, 6)
-            if (major < 3 || tagSize <= 0 || tagSize > 16 * 1024 * 1024) return null
+    private fun parseId3v2(raf: SeekableInput): ReplayGainInfo? {
+        if (raf.length < 12) return null
+        val header = ByteArray(10)
+        raf.readFully(header)
+        if (header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
+            return null
+        }
+        val major = header[3].toInt() and 0xFF
+        val flags = header[5].toInt() and 0xFF
+        val tagSize = syncSafeInt(header, 6)
+        if (major < 3 || tagSize <= 0 || tagSize > 16 * 1024 * 1024) return null
 
-            val data = ByteArray(minOf(tagSize.toLong(), raf.length() - 10).toInt())
-            raf.readFully(data)
+        val data = ByteArray(minOf(tagSize.toLong(), raf.length - 10).toInt())
+        raf.readFully(data)
 
-            var pos = 0
-            // Skip extended header if present
-            if ((flags and 0x40) != 0 && pos + 4 <= data.size) {
-                val extSize = if (major == 4) syncSafeInt(data, pos) else bigEndianInt(data, pos)
-                pos += if (major == 4) extSize else (4 + extSize)
-            }
+        var pos = 0
+        // Skip extended header if present
+        if ((flags and 0x40) != 0 && pos + 4 <= data.size) {
+            val extSize = if (major == 4) syncSafeInt(data, pos) else bigEndianInt(data, pos)
+            pos += if (major == 4) extSize else (4 + extSize)
+        }
 
-            val tags = LinkedHashMap<String, String>()
-            var rva2TrackGain: Float? = null
-            var rva2TrackPeak: Float? = null
-            var rva2AlbumGain: Float? = null
-            var rva2AlbumPeak: Float? = null
+        val tags = LinkedHashMap<String, String>()
+        var rva2TrackGain: Float? = null
+        var rva2TrackPeak: Float? = null
+        var rva2AlbumGain: Float? = null
+        var rva2AlbumPeak: Float? = null
 
-            while (pos + 10 <= data.size) {
-                if (data[pos].toInt() == 0) break // padding
-                val frameId = String(data, pos, 4, StandardCharsets.ISO_8859_1)
-                val frameSize = if (major == 4) syncSafeInt(data, pos + 4) else bigEndianInt(data, pos + 4)
-                pos += 10
-                if (frameSize <= 0 || pos + frameSize > data.size) break
+        while (pos + 10 <= data.size) {
+            if (data[pos].toInt() == 0) break // padding
+            val frameId = String(data, pos, 4, StandardCharsets.ISO_8859_1)
+            val frameSize = if (major == 4) syncSafeInt(data, pos + 4) else bigEndianInt(data, pos + 4)
+            pos += 10
+            if (frameSize <= 0 || pos + frameSize > data.size) break
 
-                if (frameId == "TXXX") {
-                    parseId3Txxx(data, pos, frameSize)?.let { (k, v) -> tags[k] = v }
-                } else if (frameId == "RVA2") {
-                    parseId3Rva2(data, pos, frameSize)?.let { (ident, gain, peak) ->
-                        if (ident.equals("album", ignoreCase = true)) {
-                            rva2AlbumGain = gain
-                            rva2AlbumPeak = peak
-                        } else {
-                            rva2TrackGain = gain
-                            rva2TrackPeak = peak
-                        }
+            if (frameId == "TXXX") {
+                parseId3Txxx(data, pos, frameSize)?.let { (k, v) -> tags[k] = v }
+            } else if (frameId == "RVA2") {
+                parseId3Rva2(data, pos, frameSize)?.let { (ident, gain, peak) ->
+                    if (ident.equals("album", ignoreCase = true)) {
+                        rva2AlbumGain = gain
+                        rva2AlbumPeak = peak
+                    } else {
+                        rva2TrackGain = gain
+                        rva2TrackPeak = peak
                     }
                 }
-                pos += frameSize
             }
-
-            val fromTxxx = fromTagMap(tags, "id3v2")
-            val fromRva2 = if (rva2TrackGain != null || rva2AlbumGain != null) {
-                ReplayGainInfo(rva2TrackGain, rva2TrackPeak, rva2AlbumGain, rva2AlbumPeak, "rva2")
-            } else null
-
-            return fromTxxx?.mergeWith(fromRva2) ?: fromRva2
+            pos += frameSize
         }
+
+        val fromTxxx = fromTagMap(tags, "id3v2")
+        val fromRva2 = if (rva2TrackGain != null || rva2AlbumGain != null) {
+            ReplayGainInfo(rva2TrackGain, rva2TrackPeak, rva2AlbumGain, rva2AlbumPeak, "rva2")
+        } else null
+
+        return fromTxxx?.mergeWith(fromRva2) ?: fromRva2
     }
 
     private fun parseId3Txxx(data: ByteArray, start: Int, len: Int): Pair<String, String>? {
@@ -275,54 +352,53 @@ object ReplayGainTagParser {
         return null
     }
 
-    private fun parseApeV2(file: File): ReplayGainInfo? {
-        val len = file.length()
+    private fun parseApeV2(raf: SeekableInput): ReplayGainInfo? {
+        val len = raf.length
         if (len < 32) return null
-        RandomAccessFile(file, "r").use { raf ->
-            // Check footer at EOF or before 128-byte ID3v1 tag
-            val offsets = listOf(len - 32, len - 160).filter { it >= 0 }
-            for (footerPos in offsets) {
-                raf.seek(footerPos)
-                val footer = ByteArray(32)
-                raf.readFully(footer)
-                if (String(footer, 0, 8, StandardCharsets.US_ASCII) != "APETAGEX") continue
-                val buf = ByteBuffer.wrap(footer).order(ByteOrder.LITTLE_ENDIAN)
-                val tagSize = buf.getInt(12)
-                val itemCount = buf.getInt(16).coerceAtMost(2048)
-                val bodySize = tagSize - 32
-                val bodyStart = footerPos - bodySize
-                if (bodySize <= 0 || bodySize > 4 * 1024 * 1024 || bodyStart < 0) continue
+        // Check footer at EOF or before 128-byte ID3v1 tag
+        val offsets = listOf(len - 32, len - 160).filter { it >= 0 }
+        for (footerPos in offsets) {
+            raf.position = footerPos
+            val footer = ByteArray(32)
+            raf.readFully(footer)
+            if (String(footer, 0, 8, StandardCharsets.US_ASCII) != "APETAGEX") continue
+            val buf = ByteBuffer.wrap(footer).order(ByteOrder.LITTLE_ENDIAN)
+            val tagSize = buf.getInt(12)
+            val itemCount = buf.getInt(16).coerceAtMost(2048)
+            val bodySize = tagSize - 32
+            val bodyStart = footerPos - bodySize
+            if (bodySize <= 0 || bodySize > 4 * 1024 * 1024 || bodyStart < 0) continue
 
-                raf.seek(bodyStart)
-                val body = ByteArray(bodySize)
-                raf.readFully(body)
-                val tags = LinkedHashMap<String, String>()
-                var p = 0
-                for (idx in 0 until itemCount) {
-                    if (p + 8 > body.size) break
-                    val valLen = ByteBuffer.wrap(body, p, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                    p += 8 // skip value len + flags
-                    val keyStart = p
-                    while (p < body.size && body[p].toInt() != 0) p++
-                    if (p >= body.size) break
-                    val key = String(body, keyStart, p - keyStart, StandardCharsets.US_ASCII)
-                    p++ // null separator
-                    if (valLen < 0 || p + valLen > body.size) break
-                    val value = String(body, p, valLen, StandardCharsets.UTF_8)
-                    p += valLen
-                    tags[key] = value
-                }
-                return fromTagMap(tags, "apev2")
+            raf.position = bodyStart
+            val body = ByteArray(bodySize)
+            raf.readFully(body)
+            val tags = LinkedHashMap<String, String>()
+            var p = 0
+            for (idx in 0 until itemCount) {
+                if (p + 8 > body.size) break
+                val valLen = ByteBuffer.wrap(body, p, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                p += 8 // skip value len + flags
+                val keyStart = p
+                while (p < body.size && body[p].toInt() != 0) p++
+                if (p >= body.size) break
+                val key = String(body, keyStart, p - keyStart, StandardCharsets.US_ASCII)
+                p++ // null separator
+                if (valLen < 0 || p + valLen > body.size) break
+                val value = String(body, p, valLen, StandardCharsets.UTF_8)
+                p += valLen
+                tags[key] = value
             }
+            return fromTagMap(tags, "apev2")
         }
         return null
     }
 
-    private fun parseMp4(file: File): ReplayGainInfo? {
+    private fun parseMp4(input: SeekableInput): ReplayGainInfo? {
+        if (input.length < 16) return null
         // Scan MP4 freeform `----` atoms (com.apple.iTunes + name + data) up to 2 MB metadata scan
-        val maxRead = minOf(file.length(), 2L * 1024L * 1024L).toInt()
+        val maxRead = minOf(input.length, 2L * 1024L * 1024L).toInt()
         val data = ByteArray(maxRead)
-        RandomAccessFile(file, "r").use { it.readFully(data) }
+        input.readFully(data)
 
         val marker = "----".toByteArray(StandardCharsets.US_ASCII)
         val tags = LinkedHashMap<String, String>()

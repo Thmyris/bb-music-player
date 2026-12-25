@@ -15,7 +15,10 @@ import java.io.File
  * Pure-JVM JSON-backed local music library & ReplayGain override store.
  * Persists synced tracks, playlists, and locally scanned ReplayGain values atomically.
  */
-class LibraryStore(private val rootDir: File) {
+class LibraryStore(
+    private val rootDir: File,
+    private val storageProvider: (() -> MusicStorageBackend)? = null,
+) {
 
     val musicDir: File = File(rootDir, "music")
     private val libraryFile = File(rootDir, "library.json")
@@ -87,11 +90,31 @@ class LibraryStore(private val rootDir: File) {
         return try {
             val obj = JSONObject(libraryFile.readText())
             val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
-            val tracks = ArrayList<Track>(tracksArr.length())
+            val parsedTracks = ArrayList<Track>(tracksArr.length())
+            var hasContentUris = false
             for (i in 0 until tracksArr.length()) {
                 val t = Track.fromJson(tracksArr.getJSONObject(i))
-                // Only keep tracks whose file still exists locally
-                if (File(t.localPath).isFile) {
+                if (t.localPath.startsWith("content://")) hasContentUris = true
+                parsedTracks.add(t)
+            }
+            val backend = if (hasContentUris) runCatching { storageProvider?.invoke() }.getOrNull() else null
+            val knownSafLocations = if (backend != null) {
+                runCatching { backend.listAllFiles().mapTo(HashSet()) { it.location } }.getOrNull()
+            } else {
+                null
+            }
+            val tracks = ArrayList<Track>(parsedTracks.size)
+            for (t in parsedTracks) {
+                val exists = if (t.localPath.startsWith("content://")) {
+                    when {
+                        knownSafLocations != null && t.localPath in knownSafLocations -> true
+                        backend != null -> runCatching { backend.exists(t.localPath) }.getOrDefault(false)
+                        else -> true
+                    }
+                } else {
+                    File(t.localPath).isFile
+                }
+                if (exists) {
                     val mergedRg = t.replayGain?.mergeWith(overrides[t.id]) ?: overrides[t.id]
                     tracks.add(t.copy(replayGain = mergedRg))
                 }

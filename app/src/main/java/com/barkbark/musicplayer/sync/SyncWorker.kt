@@ -28,16 +28,24 @@ class SyncWorker(
         val cfg = app.settingsStore.current
         if (cfg.serverUrl.isBlank()) return@withContext Result.success()
 
+        if (!app.storageMutex.tryLock()) {
+            // Manual sync or music folder move is already active in foreground
+            return@withContext Result.success()
+        }
         try {
             SyncClient().syncNow(
                 serverUrl = cfg.serverUrl,
                 token = cfg.syncToken,
                 libraryStore = app.libraryStore,
+                storage = app.currentMusicStorage(),
+                context = app,
                 cancelled = { isStopped },
             )
             Result.success()
         } catch (_: Exception) {
             if (runAttemptCount < 2) Result.retry() else Result.failure()
+        } finally {
+            app.storageMutex.unlock()
         }
     }
 

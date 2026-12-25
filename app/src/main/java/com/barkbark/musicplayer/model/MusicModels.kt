@@ -79,6 +79,7 @@ data class PlayerSettings(
     val bluetoothDeviceFilter: String = "",
     val appVolume: Float = 1.0f,
     val replayGain: ReplayGainSettings = ReplayGainSettings(),
+    val musicFolderUri: String = "",
 )
 
 data class Track(

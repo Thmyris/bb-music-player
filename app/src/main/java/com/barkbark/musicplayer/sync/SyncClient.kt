@@ -1,19 +1,24 @@
 package com.barkbark.musicplayer.sync
 
+import android.content.Context
+import com.barkbark.musicplayer.data.FileDirectoryBackend
 import com.barkbark.musicplayer.data.LibraryStore
+import com.barkbark.musicplayer.data.MusicFolderManager
+import com.barkbark.musicplayer.data.MusicStorageBackend
+import com.barkbark.musicplayer.data.StoredFile
 import com.barkbark.musicplayer.model.Playlist
 import com.barkbark.musicplayer.model.ReplayGainInfo
 import com.barkbark.musicplayer.model.Track
 import com.barkbark.musicplayer.replaygain.ReplayGainTagParser
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -157,6 +162,8 @@ class SyncClient(
         serverUrl: String,
         token: String,
         libraryStore: LibraryStore,
+        storage: MusicStorageBackend = FileDirectoryBackend(libraryStore.musicDir),
+        context: Context? = null,
         cancelled: () -> Boolean = { false },
         onProgress: (SyncProgress) -> Unit = {},
     ): SyncResult {
@@ -165,46 +172,69 @@ class SyncClient(
         val existingById = libraryStore.current.trackById
         val localOverrides = libraryStore.getReplayGainOverrides()
 
-        val musicDir = libraryStore.musicDir
-        musicDir.mkdirs()
+        val existingFiles = storage.listAllFiles()
+        val existingByLocation = existingFiles.associateBy { it.location }
+        val existingByRelLower = existingFiles.associateBy {
+            it.relativePath.replace('\\', '/').lowercase(Locale.US)
+        }
 
-        // Determine which tracks need downloading
-        val toDownload = ArrayList<Pair<RemoteTrack, File>>()
-        val localTracks = ArrayList<Track>(manifest.tracks.size)
-        val expectedFiles = HashSet<String>(manifest.tracks.size)
+        // Determine target relative path & which tracks need downloading
+        val toDownload = ArrayList<Pair<RemoteTrack, String>>()
+        val resolvedStoredByTrackId = HashMap<String, StoredFile>(manifest.tracks.size)
+        val claimedRelLower = HashSet<String>(manifest.tracks.size)
 
         for (rt in manifest.tracks) {
-            val safeFileName = safeLocalFileName(rt.id, rt.relativePath)
-            val destFile = File(musicDir, safeFileName)
-            expectedFiles.add(destFile.name)
+            var targetRelPath = MusicFolderManager.sanitizeRelativePath(rt.relativePath, rt.id)
+            if (!claimedRelLower.add(targetRelPath.lowercase(Locale.US))) {
+                targetRelPath = MusicFolderManager.disambiguateRelativePath(targetRelPath, rt.id)
+                claimedRelLower.add(targetRelPath.lowercase(Locale.US))
+            }
+            val legacyRelPath = safeLocalFileName(rt.id, rt.relativePath)
 
             val prev = existingById[rt.id]
-            val upToDate = destFile.isFile &&
-                destFile.length() == rt.size &&
+            val existingMatch = (prev?.localPath?.let { existingByLocation[it] })
+                ?: existingByRelLower[targetRelPath.lowercase(Locale.US)]
+                ?: existingByRelLower[legacyRelPath.lowercase(Locale.US)]
+
+            val upToDate = existingMatch != null &&
+                existingMatch.size == rt.size &&
                 (prev == null || abs(prev.mtime - rt.mtime) < 1.0)
 
-            if (!upToDate) {
-                toDownload.add(rt to destFile)
+            if (upToDate) {
+                resolvedStoredByTrackId[rt.id] = checkNotNull(existingMatch)
+            } else {
+                toDownload.add(rt to targetRelPath)
             }
         }
 
         var downloadedCount = 0
         for ((idx, pair) in toDownload.withIndex()) {
             if (cancelled()) throw SyncException("Sync cancelled.")
-            val (rt, destFile) = pair
+            val (rt, targetRelPath) = pair
             onProgress(SyncProgress(idx, toDownload.size, rt.title.ifBlank { rt.relativePath }))
             val encodedId = URLEncoder.encode(rt.id, "UTF-8").replace("+", "%20")
-            downloadTrack("$base${mode.prefix}/file/$encodedId", token, destFile, cancelled)
+            val stored = downloadTrackToStorage(
+                url = "$base${mode.prefix}/file/$encodedId",
+                token = token,
+                storage = storage,
+                relativePath = targetRelPath,
+                cancelled = cancelled,
+            )
+            resolvedStoredByTrackId[rt.id] = stored
             downloadedCount++
         }
         onProgress(SyncProgress(toDownload.size, toDownload.size, ""))
 
         // Build final track list with merged ReplayGain metadata
+        val localTracks = ArrayList<Track>(manifest.tracks.size)
+        val expectedLocations = HashSet<String>(manifest.tracks.size)
+
         for (rt in manifest.tracks) {
-            val destFile = File(musicDir, safeLocalFileName(rt.id, rt.relativePath))
-            if (!destFile.isFile) continue
+            val stored = resolvedStoredByTrackId[rt.id] ?: continue
+            expectedLocations.add(stored.location)
+
             val localTagRg = if (rt.replayGain?.hasAnyGain() != true) {
-                ReplayGainTagParser.parseFile(destFile)
+                ReplayGainTagParser.parseLocation(context, stored.location, rt.relativePath)
             } else {
                 null
             }
@@ -223,8 +253,8 @@ class SyncClient(
                     artist = rt.artist,
                     album = rt.album,
                     relativePath = rt.relativePath,
-                    localPath = destFile.absolutePath,
-                    size = destFile.length(),
+                    localPath = stored.location,
+                    size = stored.size,
                     mtime = rt.mtime,
                     durationMs = rt.durationMs,
                     replayGain = mergedRg,
@@ -232,12 +262,18 @@ class SyncClient(
             )
         }
 
-        // Remove orphaned files no longer in server manifest
+        // Remove orphaned audio files no longer in server manifest.
+        // In user-chosen folders, only delete files previously tracked by BarkBark so personal files (e.g. cover.jpg) stay safe.
+        val previouslyTrackedLocations = existingById.values.mapTo(HashSet(existingById.size)) { it.localPath }
         var deletedOrphans = 0
-        musicDir.listFiles()?.forEach { file ->
-            if (file.isFile && file.name !in expectedFiles && !file.name.endsWith(".tmp")) {
-                if (file.delete()) deletedOrphans++
+        for (sf in existingFiles) {
+            val canDelete = storage.isDefault || sf.location in previouslyTrackedLocations
+            if (canDelete && sf.location !in expectedLocations && !sf.relativePath.endsWith(".tmp")) {
+                if (storage.delete(sf.location)) deletedOrphans++
             }
+        }
+        if (deletedOrphans > 0) {
+            runCatching { storage.pruneEmptyDirs() }
         }
 
         val validIds = localTracks.mapTo(HashSet(localTracks.size)) { it.id }
@@ -256,26 +292,24 @@ class SyncClient(
         )
     }
 
-    private fun downloadTrack(
+    private fun downloadTrackToStorage(
         url: String,
         token: String,
-        destFile: File,
+        storage: MusicStorageBackend,
+        relativePath: String,
         cancelled: () -> Boolean,
-    ) {
-        destFile.parentFile?.mkdirs()
-        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+    ): StoredFile {
         val conn = open(url, "GET", token)
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
                 throw SyncException(errorMessage(code, readStream(conn, code), token))
             }
-            conn.inputStream.use { input ->
-                FileOutputStream(tmpFile).use { output ->
+            return storage.writeFile(relativePath) { output: OutputStream ->
+                conn.inputStream.use { input ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         if (cancelled()) {
-                            tmpFile.delete()
                             throw SyncException("Sync cancelled.")
                         }
                         val n = input.read(buf)
@@ -285,13 +319,7 @@ class SyncClient(
                     output.flush()
                 }
             }
-            if (destFile.exists()) destFile.delete()
-            if (!tmpFile.renameTo(destFile)) {
-                tmpFile.copyTo(destFile, overwrite = true)
-                tmpFile.delete()
-            }
         } catch (e: Exception) {
-            tmpFile.delete()
             if (e is SyncException) throw e
             throw SyncException("Download failed: ${e.message}", e)
         } finally {

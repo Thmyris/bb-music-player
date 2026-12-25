@@ -37,6 +37,7 @@ class SettingsStore(context: Context) {
             preampWithoutRgDb = prefs.getFloat(KEY_RG_PREAMP_WITHOUT, -4f).coerceIn(-15f, 15f),
             preventClipping = prefs.getBoolean(KEY_RG_PREVENT_CLIPPING, true),
         ),
+        musicFolderUri = prefs.getString(KEY_MUSIC_FOLDER_URI, "") ?: "",
     )
 
     fun update(transform: (PlayerSettings) -> PlayerSettings) {
@@ -55,6 +56,7 @@ class SettingsStore(context: Context) {
             putFloat(KEY_RG_PREAMP_WITH, next.replayGain.preampWithRgDb.coerceIn(-15f, 15f))
             putFloat(KEY_RG_PREAMP_WITHOUT, next.replayGain.preampWithoutRgDb.coerceIn(-15f, 15f))
             putBoolean(KEY_RG_PREVENT_CLIPPING, next.replayGain.preventClipping)
+            putString(KEY_MUSIC_FOLDER_URI, next.musicFolderUri.trim())
         }
     }
 
@@ -92,5 +94,6 @@ class SettingsStore(context: Context) {
         private const val KEY_LAST_PLAYLIST_ID = "last_playlist_id"
         private const val KEY_SHUFFLE = "shuffle"
         private const val KEY_REPEAT_MODE = "repeat_mode"
+        private const val KEY_MUSIC_FOLDER_URI = "music_folder_uri"
     }
 }

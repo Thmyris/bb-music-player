@@ -76,9 +76,15 @@ object MediaTreeBuilder {
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .build()
 
+        val uri = if (track.localPath.startsWith("content://")) {
+            Uri.parse(track.localPath)
+        } else {
+            Uri.fromFile(File(track.localPath))
+        }
+
         return MediaItem.Builder()
             .setMediaId(track.id)
-            .setUri(Uri.fromFile(File(track.localPath)))
+            .setUri(uri)
             .setMediaMetadata(metadata)
             .build()
     }

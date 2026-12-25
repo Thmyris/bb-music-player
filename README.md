@@ -15,6 +15,7 @@ A lightweight, focused BarkBark Suite Android music player with passive Tailscal
   - Parses embedded tags from FLAC, Ogg Vorbis, Opus (`R128_*_GAIN` with +5 dB offset), MP3 (ID3v2 `TXXX`/`RVA2` & APEv2), and MP4/M4A.
   - Built-in **on-device** EBU R128 scanner (`MediaCodec` + ITU-R BS.1770-4) and **PC-side** scanner (`ffmpeg ebur128` with pure-Python WAV fallback).
 - **Passive Tailscale / LAN PC sync:** Background WorkManager differential sync pulls new/changed tracks and `.m3u`/`.m3u8` + folder playlists from your PC server for offline playback.
+- **Custom & movable music folder:** Choose any phone or SD-card folder for your music library, or move your current music folder (with all music inside) to a new location while preserving playlists and ReplayGain metadata.
 - **Android Auto & Media Notification:** Powered by Jetpack Media3 `MediaLibraryService` for system media notifications, lockscreen controls, and Android Auto browsing/playback.
 - **Bluetooth Auto-Play:** Automatically resumes playback when a Bluetooth audio device connects (with optional comma-separated device name filter).
 - **BarkBark Self-Updater:** In-app update checks from GitHub Releases (supports both public and private repos via guided read-only token setup in Settings).

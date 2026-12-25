@@ -2,6 +2,8 @@ package com.barkbark.musicplayer
 
 import android.app.Application
 import com.barkbark.musicplayer.data.LibraryStore
+import com.barkbark.musicplayer.data.MusicFolderManager
+import com.barkbark.musicplayer.data.MusicStorageBackend
 import com.barkbark.musicplayer.data.SettingsStore
 import com.barkbark.musicplayer.replaygain.ReplayGainCalculator
 import com.barkbark.musicplayer.sync.SyncWorker
@@ -10,6 +12,7 @@ import com.barkbark.update.UpdateManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 
 class MusicPlayerApp : Application() {
 
@@ -22,6 +25,9 @@ class MusicPlayerApp : Application() {
     lateinit var updateManager: UpdateManager
         private set
 
+    /** Coordinates manual sync, background WorkManager sync, and music folder choose/move operations. */
+    val storageMutex = Mutex()
+
     private val _liveReplayGain = MutableStateFlow(
         ReplayGainCalculator.AppliedGain(1.0f, 0.0f, "Off", false),
     )
@@ -31,10 +37,16 @@ class MusicPlayerApp : Application() {
         _liveReplayGain.value = applied
     }
 
+    fun currentMusicStorage(): MusicStorageBackend =
+        MusicFolderManager.backendFor(this, settingsStore.current.musicFolderUri)
+
+    fun defaultMusicStorage(): MusicStorageBackend =
+        MusicFolderManager.backendFor(this, "")
+
     override fun onCreate() {
         super.onCreate()
         settingsStore = SettingsStore(this)
-        libraryStore = LibraryStore(filesDir)
+        libraryStore = LibraryStore(filesDir) { currentMusicStorage() }
         updateManager = UpdateManager(
             context = this,
             config = UpdateConfig(

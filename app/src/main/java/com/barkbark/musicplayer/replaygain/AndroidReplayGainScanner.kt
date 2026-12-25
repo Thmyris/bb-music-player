@@ -1,9 +1,12 @@
 package com.barkbark.musicplayer.replaygain
 
+import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.barkbark.musicplayer.model.ReplayGainInfo
 import com.barkbark.musicplayer.model.Track
 import kotlinx.coroutines.CancellationException
@@ -26,13 +29,28 @@ object AndroidReplayGainScanner {
         val currentTrackTitle: String,
     )
 
-    suspend fun scanTrack(file: File): EbuR128Analyzer.TrackAnalysis? = withContext(Dispatchers.IO) {
-        if (!file.isFile || file.length() == 0L) return@withContext null
+    suspend fun scanTrack(file: File): EbuR128Analyzer.TrackAnalysis? =
+        scanTrackLocation(context = null, location = file.absolutePath)
 
+    suspend fun scanTrackLocation(
+        context: Context?,
+        location: String,
+    ): EbuR128Analyzer.TrackAnalysis? = withContext(Dispatchers.IO) {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
+        var pfd: ParcelFileDescriptor? = null
         try {
-            extractor.setDataSource(file.absolutePath)
+            if (location.startsWith("content://")) {
+                if (context == null) return@withContext null
+                pfd = context.contentResolver.openFileDescriptor(Uri.parse(location), "r")
+                    ?: return@withContext null
+                if (pfd.statSize == 0L) return@withContext null
+                extractor.setDataSource(pfd.fileDescriptor)
+            } else {
+                val file = File(location)
+                if (!file.isFile || file.length() == 0L) return@withContext null
+                extractor.setDataSource(file.absolutePath)
+            }
             var audioTrackIndex = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -161,6 +179,10 @@ object AndroidReplayGainScanner {
                 extractor.release()
             } catch (_: Exception) {
             }
+            try {
+                pfd?.close()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -171,6 +193,7 @@ object AndroidReplayGainScanner {
     suspend fun scanTracks(
         tracks: List<Track>,
         forceRescan: Boolean = false,
+        context: Context? = null,
         onProgress: (ScanProgress) -> Unit = {},
     ): Map<String, ReplayGainInfo> = withContext(Dispatchers.IO) {
         val candidates = if (forceRescan) {
@@ -182,8 +205,7 @@ object AndroidReplayGainScanner {
         candidates.forEachIndexed { index, track ->
             coroutineContext.ensureActive()
             onProgress(ScanProgress(index, candidates.size, track.title.ifBlank { track.relativePath }))
-            val file = File(track.localPath)
-            val analysis = scanTrack(file)
+            val analysis = scanTrackLocation(context, track.localPath)
             if (analysis != null) {
                 analyses[track.id] = track to analysis
             }

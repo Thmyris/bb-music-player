@@ -38,6 +38,13 @@ data class PlaybackUiState(
     val currentIndex: Int = -1,
 )
 
+data class PlaybackResumeSnapshot(
+    val trackId: String?,
+    val positionMs: Long,
+    val wasPlaying: Boolean,
+    val playlistId: String?,
+)
+
 /**
  * Manages the UI's [MediaController] binding to [PlaybackService] and publishes reactive [PlaybackUiState].
  */
@@ -218,6 +225,43 @@ class PlayerControllerHolder(private val context: Context) {
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
+    }
+
+    /** Pauses playback and snapshots current track/position before a music folder move or switch. */
+    fun pauseForFolderChange(): PlaybackResumeSnapshot {
+        val ctrl = controller?.takeIf { it.isConnected }
+        val snap = PlaybackResumeSnapshot(
+            trackId = ctrl?.currentMediaItem?.mediaId ?: app.settingsStore.lastTrackId,
+            positionMs = ctrl?.currentPosition?.coerceAtLeast(0L) ?: 0L,
+            wasPlaying = ctrl?.isPlaying == true,
+            playlistId = app.settingsStore.lastPlaylistId,
+        )
+        ctrl?.pause()
+        return snap
+    }
+
+    /** Rebinds active queue items to their new URIs after moving or switching the music folder. */
+    fun reloadAfterFolderChange(resume: PlaybackResumeSnapshot) {
+        val ctrl = controller?.takeIf { it.isConnected } ?: return
+        val library = app.libraryStore.current
+        if (library.tracks.isEmpty()) {
+            ctrl.clearMediaItems()
+            refreshState(ctrl)
+            return
+        }
+        val tracks = library.tracksForPlaylist(resume.playlistId).ifEmpty { library.tracks }
+        val targetIdx = resume.trackId?.let { id -> tracks.indexOfFirst { it.id == id } } ?: -1
+        if (targetIdx >= 0) {
+            val items = tracks.map { MediaTreeBuilder.trackToMediaItem(it) }
+            ctrl.setMediaItems(items, targetIdx, resume.positionMs)
+            ctrl.prepare()
+            if (resume.wasPlaying) {
+                ctrl.play()
+            }
+        } else if (ctrl.mediaItemCount > 0) {
+            ctrl.clearMediaItems()
+        }
+        refreshState(ctrl)
     }
 
     fun release() {
