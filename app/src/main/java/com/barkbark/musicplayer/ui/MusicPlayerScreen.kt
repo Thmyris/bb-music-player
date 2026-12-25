@@ -1054,253 +1054,273 @@ private fun PlayerTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Artwork placeholder card
-        Box(
+        // Scrollable/flexible top section: artwork, title, status, and RG pill.
+        // Because this takes weight(1f), long titles or status messages never shift the pinned controls below.
+        Column(
             modifier = Modifier
-                .size(200.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(BarkBarkColors.Surface)
-                .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(20.dp)),
-            contentAlignment = Alignment.Center,
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
         ) {
-            Icon(
-                imageVector = AppIcons.MusicNote,
-                contentDescription = null,
-                tint = BarkBarkColors.Accent,
-                modifier = Modifier.size(88.dp),
-            )
-        }
-
-        // Track info + Jarvis Delete button (left) & Star button (right)
-        val hasCurrentTrack = !playback.currentTrackId.isNullOrBlank()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            IconButton(
-                onClick = onRequestDeleteFromJarvis,
-                enabled = hasCurrentTrack,
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(
-                    imageVector = AppIcons.Delete,
-                    contentDescription = "Delete track from PC pt2",
-                    tint = if (hasCurrentTrack) {
-                        BarkBarkColors.Error.copy(alpha = 0.85f)
-                    } else {
-                        BarkBarkColors.TextMuted.copy(alpha = 0.35f)
-                    },
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = playback.title.ifBlank {
-                        if (trackCount == 0) "No music synced yet" else "Ready to play"
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = BarkBarkColors.TextHeading,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (playback.artist.isNotBlank() || playback.album.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    val subtitle = listOf(playback.artist, playback.album)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" \u2022 ")
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = BarkBarkColors.TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            StarButton(
-                starred = isCurrentStarred,
-                enabled = hasCurrentTrack,
-                onTap = onTapStar,
-                onLongPress = onLongPressStar,
-            )
-        }
-        if (!deleteStatus.isNullOrBlank()) {
-            Text(
-                text = deleteStatus,
-                style = MaterialTheme.typography.bodySmall,
-                color = BarkBarkColors.TextMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        // Live ReplayGain pill
-        Surface(
-            color = BarkBarkColors.Surface,
-            shape = RoundedCornerShape(999.dp),
-            modifier = Modifier.border(1.dp, BarkBarkColors.Border, RoundedCornerShape(999.dp)),
-        ) {
-            val rgText = if (settings.replayGain.mode == ReplayGainMode.OFF) {
-                "ReplayGain: Off"
-            } else {
-                val sign = if (liveRg.effectiveGainDb >= 0f) "+" else ""
-                val clip = if (liveRg.clippedPrevented) " \u2022 Clip guard" else ""
-                "RG ${liveRg.sourceLabel}: $sign${String.format(Locale.US, "%.1f", liveRg.effectiveGainDb)} dB$clip"
-            }
-            Text(
-                text = rgText,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (settings.replayGain.mode == ReplayGainMode.OFF) {
-                    BarkBarkColors.TextMuted
-                } else {
-                    BarkBarkColors.Accent
-                },
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-            )
-        }
-
-        // Seek bar
-        Column(Modifier.fillMaxWidth()) {
-            val hasDuration = playback.durationMs > 0L
-            val duration = playback.durationMs.coerceAtLeast(1L)
-            val displayPos = if (draggingSeek && hasDuration) dragPositionMs.toLong() else playback.positionMs
-            Slider(
-                value = displayPos.coerceIn(0L, duration).toFloat(),
-                enabled = hasDuration,
-                onValueChange = {
-                    draggingSeek = true
-                    dragPositionMs = it
-                },
-                onValueChangeFinished = {
-                    if (hasDuration) {
-                        onSeekTo(dragPositionMs.toLong())
-                    }
-                    draggingSeek = false
-                },
-                valueRange = 0f..duration.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = BarkBarkColors.Accent,
-                    activeTrackColor = BarkBarkColors.Accent,
-                    inactiveTrackColor = BarkBarkColors.Border,
-                ),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatDuration(displayPos), style = MaterialTheme.typography.labelSmall, color = BarkBarkColors.TextMuted)
-                Text(formatDuration(playback.durationMs), style = MaterialTheme.typography.labelSmall, color = BarkBarkColors.TextMuted)
-            }
-        }
-
-        // Main transport controls (Shuffle, Prev, Play/Pause, Next, Repeat)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onToggleShuffle) {
-                Icon(
-                    imageVector = AppIcons.Shuffle,
-                    contentDescription = "Shuffle",
-                    tint = if (playback.shuffleEnabled) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
-                )
-            }
-            IconButton(onClick = onSkipPrevious, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    imageVector = AppIcons.SkipPrevious,
-                    contentDescription = "Previous",
-                    tint = BarkBarkColors.TextHeading,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
+            // Artwork placeholder card
             Box(
                 modifier = Modifier
-                    .size(68.dp)
-                    .clip(CircleShape)
-                    .background(BarkBarkColors.Accent)
-                    .clickable(onClick = onTogglePlayPause),
+                    .size(192.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(BarkBarkColors.Surface)
+                    .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(20.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (playback.isPlaying) AppIcons.Pause else AppIcons.Play,
-                    contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                    tint = Color.White,
-                    modifier = Modifier.size(38.dp),
+                    imageVector = AppIcons.MusicNote,
+                    contentDescription = null,
+                    tint = BarkBarkColors.Accent,
+                    modifier = Modifier.size(84.dp),
                 )
             }
-            IconButton(onClick = onSkipNext, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    imageVector = AppIcons.SkipNext,
-                    contentDescription = "Next",
-                    tint = BarkBarkColors.TextHeading,
-                    modifier = Modifier.size(34.dp),
+
+            // Track info + Jarvis Delete button (left) & Star button (right)
+            val hasCurrentTrack = !playback.currentTrackId.isNullOrBlank()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                IconButton(
+                    onClick = onRequestDeleteFromJarvis,
+                    enabled = hasCurrentTrack,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Delete,
+                        contentDescription = "Delete track from PC pt2",
+                        tint = if (hasCurrentTrack) {
+                            BarkBarkColors.Error.copy(alpha = 0.85f)
+                        } else {
+                            BarkBarkColors.TextMuted.copy(alpha = 0.35f)
+                        },
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = playback.title.ifBlank {
+                            if (trackCount == 0) "No music synced yet" else "Ready to play"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = BarkBarkColors.TextHeading,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    if (playback.artist.isNotBlank() || playback.album.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        val subtitle = listOf(playback.artist, playback.album)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" \u2022 ")
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = BarkBarkColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                }
+                StarButton(
+                    starred = isCurrentStarred,
+                    enabled = hasCurrentTrack,
+                    onTap = onTapStar,
+                    onLongPress = onLongPressStar,
                 )
             }
-            IconButton(onClick = onCycleRepeat) {
-                val isRepeatOne = playback.repeatMode == Player.REPEAT_MODE_ONE
-                val isRepeatOn = playback.repeatMode != Player.REPEAT_MODE_OFF
-                Icon(
-                    imageVector = if (isRepeatOne) AppIcons.RepeatOne else AppIcons.Repeat,
-                    contentDescription = "Repeat",
-                    tint = if (isRepeatOn) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
+            if (!deleteStatus.isNullOrBlank()) {
+                Text(
+                    text = deleteStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
+            }
+
+            // Live ReplayGain pill
+            Surface(
+                color = BarkBarkColors.Surface,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.border(1.dp, BarkBarkColors.Border, RoundedCornerShape(999.dp)),
+            ) {
+                val rgText = if (settings.replayGain.mode == ReplayGainMode.OFF) {
+                    "ReplayGain: Off"
+                } else {
+                    val sign = if (liveRg.effectiveGainDb >= 0f) "+" else ""
+                    val clip = if (liveRg.clippedPrevented) " \u2022 Clip guard" else ""
+                    "RG ${liveRg.sourceLabel}: $sign${String.format(Locale.US, "%.1f", liveRg.effectiveGainDb)} dB$clip"
+                }
+                Text(
+                    text = rgText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (settings.replayGain.mode == ReplayGainMode.OFF) {
+                        BarkBarkColors.TextMuted
+                    } else {
+                        BarkBarkColors.Accent
+                    },
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+
+            if (trackCount == 0) {
+                OutlinedButton(onClick = onOpenLibrary) {
+                    Text("Go to Library / Sync")
+                }
             }
         }
 
-        // Independent In-App Volume Slider
-        Surface(
-            color = BarkBarkColors.Surface,
-            shape = RoundedCornerShape(14.dp),
+        // Pinned bottom controls: seek bar, transport buttons, and volume slider stay at fixed positions.
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(14.dp)),
+                .padding(top = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = AppIcons.VolumeUp,
-                            contentDescription = "App volume",
-                            tint = BarkBarkColors.TextPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("App Volume", style = MaterialTheme.typography.labelLarge, color = BarkBarkColors.TextPrimary)
-                    }
-                    Text(
-                        text = "${(settings.appVolume * 100).roundToInt()}%",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = BarkBarkColors.Accent,
-                    )
-                }
+            // Seek bar
+            Column(Modifier.fillMaxWidth()) {
+                val hasDuration = playback.durationMs > 0L
+                val duration = playback.durationMs.coerceAtLeast(1L)
+                val displayPos = if (draggingSeek && hasDuration) dragPositionMs.toLong() else playback.positionMs
                 Slider(
-                    value = settings.appVolume,
-                    onValueChange = onVolumeChange,
-                    valueRange = 0f..1f,
+                    value = displayPos.coerceIn(0L, duration).toFloat(),
+                    enabled = hasDuration,
+                    onValueChange = {
+                        draggingSeek = true
+                        dragPositionMs = it
+                    },
+                    onValueChangeFinished = {
+                        if (hasDuration) {
+                            onSeekTo(dragPositionMs.toLong())
+                        }
+                        draggingSeek = false
+                    },
+                    valueRange = 0f..duration.toFloat(),
                     colors = SliderDefaults.colors(
                         thumbColor = BarkBarkColors.Accent,
                         activeTrackColor = BarkBarkColors.Accent,
                         inactiveTrackColor = BarkBarkColors.Border,
                     ),
                 )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatDuration(displayPos), style = MaterialTheme.typography.labelSmall, color = BarkBarkColors.TextMuted)
+                    Text(formatDuration(playback.durationMs), style = MaterialTheme.typography.labelSmall, color = BarkBarkColors.TextMuted)
+                }
             }
-        }
 
-        if (trackCount == 0) {
-            OutlinedButton(onClick = onOpenLibrary) {
-                Text("Go to Library / Sync")
+            // Main transport controls (Shuffle, Prev, Play/Pause, Next, Repeat)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onToggleShuffle) {
+                    Icon(
+                        imageVector = AppIcons.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (playback.shuffleEnabled) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
+                    )
+                }
+                IconButton(onClick = onSkipPrevious, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = AppIcons.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = BarkBarkColors.TextHeading,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .background(BarkBarkColors.Accent)
+                        .clickable(onClick = onTogglePlayPause),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) AppIcons.Pause else AppIcons.Play,
+                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp),
+                    )
+                }
+                IconButton(onClick = onSkipNext, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = AppIcons.SkipNext,
+                        contentDescription = "Next",
+                        tint = BarkBarkColors.TextHeading,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                IconButton(onClick = onCycleRepeat) {
+                    val isRepeatOne = playback.repeatMode == Player.REPEAT_MODE_ONE
+                    val isRepeatOn = playback.repeatMode != Player.REPEAT_MODE_OFF
+                    Icon(
+                        imageVector = if (isRepeatOne) AppIcons.RepeatOne else AppIcons.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (isRepeatOn) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
+                    )
+                }
+            }
+
+            // Independent In-App Volume Slider
+            Surface(
+                color = BarkBarkColors.Surface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(14.dp)),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = AppIcons.VolumeUp,
+                                contentDescription = "App volume",
+                                tint = BarkBarkColors.TextPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("App Volume", style = MaterialTheme.typography.labelLarge, color = BarkBarkColors.TextPrimary)
+                        }
+                        Text(
+                            text = "${(settings.appVolume * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BarkBarkColors.Accent,
+                        )
+                    }
+                    Slider(
+                        value = settings.appVolume,
+                        onValueChange = onVolumeChange,
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = BarkBarkColors.Accent,
+                            activeTrackColor = BarkBarkColors.Accent,
+                            inactiveTrackColor = BarkBarkColors.Border,
+                        ),
+                    )
+                }
             }
         }
     }

@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.17)
+
+- **Pinned player transport controls:** pinned the seek bar, Play/Pause/Prev/Next/Shuffle/Repeat buttons, and volume slider to the bottom of the **Player** tab so long track titles or status messages never shift the playback controls.
+
 ## v0.17 (2026-12-26)
 
 - **3-second delete cooldown with fixed-width Yes and left-aligned No:** updated the PC delete confirmation dialog to a 3-second countdown, moved **No** to the far left opposite **Yes**, and locked the **Yes** button width so only its centered label changes during the countdown.
