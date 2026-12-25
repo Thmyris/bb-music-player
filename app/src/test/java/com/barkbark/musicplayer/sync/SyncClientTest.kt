@@ -189,8 +189,133 @@ class SyncClientTest {
     fun normalizesBareTailscaleHostPort() {
         val client = SyncClient()
         assertEquals("http://100.64.1.2:8765", client.normalizeBaseUrl("100.64.1.2:8765/"))
+        assertEquals("https://pc.tailnet.ts.net", client.normalizeBaseUrl("pc.tailnet.ts.net/"))
         assertEquals("https://pc.tailnet.ts.net", client.normalizeBaseUrl("https://pc.tailnet.ts.net/"))
         assertNotNull(SyncClient.safeLocalFileName("abc123", "dir/My Song.FLAC"))
         assertEquals("abc123.flac", SyncClient.safeLocalFileName("abc123", "dir/My Song.FLAC"))
+    }
+
+    @Test
+    fun syncsDirectlyWithBarkBarkJarvisV1MusicEndpoints() {
+        val jarvis = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val audioBytes = "JARVIS-HOSTED-AUDIO-BYTES".toByteArray()
+        var scanTriggered = false
+        jarvis.createContext("/v1/music/health") { ex ->
+            val body = JSONObject().apply {
+                put("ok", true)
+                put("server", "BarkBark Jarvis")
+                put("version", "v0.6")
+                put("music_ready", true)
+                put("track_count", 1)
+                put("playlist_count", 1)
+                put("scanning_replaygain", false)
+                put("rg_scanned_count", 1)
+            }.toString().toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        jarvis.createContext("/v1/music/manifest") { ex ->
+            val tracks = JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("id", "j1")
+                        put("title", "Jarvis Song")
+                        put("artist", "BarkBark")
+                        put("album", "Tailnet")
+                        put("relative_path", "Tailnet/song.flac")
+                        put("size", audioBytes.size)
+                        put("mtime", 1700000100.0)
+                        put(
+                            "replaygain",
+                            JSONObject().apply {
+                                put("track_gain_db", -4.1)
+                                put("track_peak", 0.91)
+                                put("source", "flac")
+                            },
+                        )
+                    },
+                )
+            }
+            val playlists = JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("id", "jpl1")
+                        put("name", "Tailnet")
+                        put("track_ids", JSONArray(listOf("j1")))
+                    },
+                )
+            }
+            val body = JSONObject().apply {
+                put("tracks", tracks)
+                put("playlists", playlists)
+            }.toString().toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        jarvis.createContext("/v1/music/file/") { ex ->
+            val id = ex.requestURI.path.removePrefix("/v1/music/file/")
+            if (id != "j1") {
+                ex.sendResponseHeaders(404, -1)
+                ex.close()
+                return@createContext
+            }
+            ex.sendResponseHeaders(200, audioBytes.size.toLong())
+            ex.responseBody.use { it.write(audioBytes) }
+        }
+        jarvis.createContext("/v1/music/scan-replaygain") { ex ->
+            scanTriggered = true
+            val body = JSONObject().put("ok", true).put("status", "ReplayGain scan started").toString().toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        jarvis.start()
+        try {
+            val jarvisUrl = "http://127.0.0.1:${jarvis.address.port}"
+            val client = SyncClient()
+            val store = LibraryStore(tmp.newFolder("jarvis_lib"))
+
+            val health = client.checkHealth(jarvisUrl, "")
+            assertEquals("BarkBark Jarvis", health.serverName)
+            assertEquals(1, health.trackCount)
+
+            val res = client.syncNow(jarvisUrl, "", store)
+            assertEquals(1, res.downloaded)
+            assertEquals(1, store.current.tracks.size)
+            assertEquals("Jarvis Song", store.current.trackById["j1"]?.title)
+            assertEquals(-4.1f, store.current.trackById["j1"]?.replayGain?.trackGainDb!!, 0.01f)
+
+            val scanMsg = client.triggerRemoteReplayGainScan(jarvisUrl, "")
+            assertTrue(scanTriggered)
+            assertEquals("ReplayGain scan started", scanMsg)
+        } finally {
+            jarvis.stop(0)
+        }
+    }
+
+    @Test
+    fun surfacesJarvisDisabledErrorClearly() {
+        val jarvis = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        jarvis.createContext("/v1/music/health") { ex ->
+            val body = JSONObject()
+                .put("ok", false)
+                .put("error", "File hosting is turned off in BarkBark Jarvis.")
+                .toString()
+                .toByteArray()
+            ex.sendResponseHeaders(503, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        jarvis.start()
+        try {
+            val jarvisUrl = "http://127.0.0.1:${jarvis.address.port}"
+            val err = try {
+                SyncClient().checkHealth(jarvisUrl, "")
+                null
+            } catch (e: SyncClient.SyncException) {
+                e.message
+            }
+            assertEquals("File hosting is turned off in BarkBark Jarvis.", err)
+        } finally {
+            jarvis.stop(0)
+        }
     }
 }

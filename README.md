@@ -19,7 +19,13 @@ A lightweight, focused BarkBark Suite Android music player with passive Tailscal
 - **Bluetooth Auto-Play:** Automatically resumes playback when a Bluetooth audio device connects (with optional comma-separated device name filter).
 - **BarkBark Self-Updater:** In-app update checks from GitHub Releases (supports both public and private repos via guided read-only token setup in Settings).
 
-## PC Sync Server (Tailscale / LAN)
+## Syncing with BarkBark Jarvis (recommended) or Standalone PC Server
+
+1. **With BarkBark Jarvis (no extra server or token needed):**
+   - Enable **Voice server** and **File hosting & music sync** in BarkBark Jarvis (`Ctrl+Alt+R`), and set your `music` folder.
+   - In BarkBark Music Player **Settings → BarkBark Jarvis / PC Sync Server**, enter your PC's Tailscale Serve address (`pc-name.tailnet.ts.net`), leave the Sync Token blank, and tap **Test** or **Sync Now**.
+
+2. **With the standalone PC Sync Server (Tailscale / LAN):**
 
 Zero third-party Python dependencies (Python 3.10+; `ffmpeg` on PATH enables fast PC-side ReplayGain scanning across all formats):
 
@@ -27,7 +33,7 @@ Zero third-party Python dependencies (Python 3.10+; `ffmpeg` on PATH enables fas
 python pc_server/server.py --music "D:\Music" --port 8765 --token "your-secret" --scan-on-start
 ```
 
-Or double-click `Start PC Server.bat` on Windows for guided first-time setup. The server automatically prints your Tailscale IP (`http://100.x.y.z:8765`) and LAN IP to enter in the app's **Settings → PC Sync Server**.
+Or double-click `Start PC Server.bat` on Windows for guided first-time setup. The server automatically prints your Tailscale IP (`http://100.x.y.z:8765`) and LAN IP to enter in the app's **Settings → BarkBark Jarvis / PC Sync Server**.
 
 ## Build & Tests
 

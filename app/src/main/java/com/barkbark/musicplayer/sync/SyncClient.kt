@@ -15,14 +15,20 @@ import java.net.URL
 import kotlin.math.abs
 
 /**
- * Pure-JVM HTTP sync client communicating with the PC BarkBark Music Server (over Tailscale or LAN).
- * Handles health checks, manifest fetching, atomic differential downloads, orphan cleanup,
- * embedded ReplayGain tag extraction, and triggering PC-side ReplayGain scanning.
+ * Pure-JVM HTTP sync client communicating with BarkBark Jarvis (`/v1/music/` over Tailscale Serve)
+ * or the standalone PC BarkBark Music Server (`/api/` over Tailscale/LAN).
+ * Handles automatic endpoint detection, health checks, manifest fetching, atomic differential
+ * downloads, orphan cleanup, embedded ReplayGain tag extraction, and PC-side ReplayGain scanning.
  */
 class SyncClient(
     private val connectTimeoutMs: Int = 8_000,
     private val readTimeoutMs: Int = 30_000,
 ) {
+    private enum class ApiMode(val prefix: String) {
+        JARVIS("/v1/music"),
+        LEGACY("/api"),
+    }
+
     data class ServerHealth(
         val serverName: String,
         val version: String,
@@ -68,18 +74,20 @@ class SyncClient(
     fun normalizeBaseUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) throw SyncException("Server URL is empty.")
-        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
         ) {
-            trimmed
-        } else {
-            "http://$trimmed"
+            return trimmed
         }
+        // Tailscale Serve MagicDNS hostnames (pc.tailnet.ts.net) serve HTTPS on port 443.
+        val hostPart = trimmed.substringBefore('/')
+        val isTailnetHttps = !hostPart.contains(':') && hostPart.endsWith(".ts.net", ignoreCase = true)
+        return if (isTailnetHttps) "https://$trimmed" else "http://$trimmed"
     }
 
     fun checkHealth(serverUrl: String, token: String): ServerHealth {
         val base = normalizeBaseUrl(serverUrl)
-        val body = getJson("$base/api/health", token)
+        val (_, body) = getJsonAuto(base, "health", token)
         return ServerHealth(
             serverName = body.optString("server", "BarkBark Music Server"),
             version = body.optString("version", "1.0"),
@@ -90,9 +98,11 @@ class SyncClient(
         )
     }
 
-    fun fetchManifest(serverUrl: String, token: String): RemoteManifest {
-        val base = normalizeBaseUrl(serverUrl)
-        val obj = getJson("$base/api/manifest", token)
+    fun fetchManifest(serverUrl: String, token: String): RemoteManifest =
+        fetchManifestWithMode(normalizeBaseUrl(serverUrl), token).second
+
+    private fun fetchManifestWithMode(base: String, token: String): Pair<ApiMode, RemoteManifest> {
+        val (mode, obj) = getJsonAuto(base, "manifest", token)
         val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
         val tracks = ArrayList<RemoteTrack>(tracksArr.length())
         for (i in 0 until tracksArr.length()) {
@@ -116,28 +126,27 @@ class SyncClient(
         for (i in 0 until plArr.length()) {
             playlists.add(Playlist.fromJson(plArr.getJSONObject(i)))
         }
-        return RemoteManifest(tracks, playlists)
+        return mode to RemoteManifest(tracks, playlists)
     }
 
     fun triggerRemoteReplayGainScan(serverUrl: String, token: String): String {
         val base = normalizeBaseUrl(serverUrl)
-        val conn = open("$base/api/scan-replaygain", "POST", token)
-        return try {
-            conn.doOutput = true
-            conn.setFixedLengthStreamingMode(0)
-            val code = conn.responseCode
-            val text = readStream(conn, code)
-            if (code !in 200..299) {
-                throw SyncException(errorMessage(code, text))
-            }
-            JSONObject(text).optString("status", "Scan started")
-        } finally {
-            conn.disconnect()
+        val first = postJsonRaw("$base${ApiMode.JARVIS.prefix}/scan-replaygain", token)
+        val result = if (first.first == 404) {
+            postJsonRaw("$base${ApiMode.LEGACY.prefix}/scan-replaygain", token)
+        } else {
+            first
         }
+        val (code, text) = result
+        if (code !in 200..299) {
+            throw SyncException(errorMessage(code, text, token))
+        }
+        return runCatching { JSONObject(text).optString("status", "Scan started") }
+            .getOrDefault("Scan started")
     }
 
     /**
-     * Performs a full differential sync against the PC server:
+     * Performs a full differential sync against BarkBark Jarvis or the standalone PC server:
      * - Downloads only tracks missing locally or with changed size/mtime
      * - Parses embedded ReplayGain tags as fallback when the server manifest doesn't carry them
      * - Removes local audio files that were deleted from the PC server
@@ -150,7 +159,7 @@ class SyncClient(
         onProgress: (SyncProgress) -> Unit = {},
     ): SyncResult {
         val base = normalizeBaseUrl(serverUrl)
-        val manifest = fetchManifest(base, token)
+        val (mode, manifest) = fetchManifestWithMode(base, token)
         val existingById = libraryStore.current.trackById
         val localOverrides = libraryStore.getReplayGainOverrides()
 
@@ -182,7 +191,7 @@ class SyncClient(
             if (cancelled()) throw SyncException("Sync cancelled.")
             val (rt, destFile) = pair
             onProgress(SyncProgress(idx, toDownload.size, rt.title.ifBlank { rt.relativePath }))
-            downloadTrack("$base/api/file/${rt.id}", token, destFile, cancelled)
+            downloadTrack("$base${mode.prefix}/file/${rt.id}", token, destFile, cancelled)
             downloadedCount++
         }
         onProgress(SyncProgress(toDownload.size, toDownload.size, ""))
@@ -256,7 +265,7 @@ class SyncClient(
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
-                throw SyncException(errorMessage(code, readStream(conn, code)))
+                throw SyncException(errorMessage(code, readStream(conn, code), token))
             }
             conn.inputStream.use { input ->
                 FileOutputStream(tmpFile).use { output ->
@@ -287,15 +296,57 @@ class SyncClient(
         }
     }
 
-    private fun getJson(url: String, token: String): JSONObject {
+    private fun getJsonAuto(base: String, endpoint: String, token: String): Pair<ApiMode, JSONObject> {
+        val (jarvisCode, jarvisText) = getJsonRaw("$base${ApiMode.JARVIS.prefix}/$endpoint", token)
+        if (jarvisCode in 200..299) {
+            return ApiMode.JARVIS to parseJsonOrThrow(jarvisText)
+        }
+        if (jarvisCode != 404) {
+            throw SyncException(errorMessage(jarvisCode, jarvisText, token))
+        }
+        val (legacyCode, legacyText) = getJsonRaw("$base${ApiMode.LEGACY.prefix}/$endpoint", token)
+        if (legacyCode in 200..299) {
+            return ApiMode.LEGACY to parseJsonOrThrow(legacyText)
+        }
+        if (legacyCode == 404) {
+            val (healthCode, _) = runCatching { getJsonRaw("$base/v1/health", token) }.getOrDefault(0 to "")
+            if (healthCode in 200..299) {
+                throw SyncException(
+                    "Connected to BarkBark Jarvis, but music hosting is unavailable. " +
+                        "Update Jarvis or enable File Hosting in Ctrl+Alt+R.",
+                )
+            }
+        }
+        throw SyncException(errorMessage(legacyCode, legacyText, token))
+    }
+
+    private fun parseJsonOrThrow(text: String): JSONObject = try {
+        JSONObject(text)
+    } catch (e: Exception) {
+        throw SyncException("Server sent an invalid JSON response.", e)
+    }
+
+    private fun getJsonRaw(url: String, token: String): Pair<Int, String> {
         val conn = open(url, "GET", token)
         return try {
             val code = conn.responseCode
-            val text = readStream(conn, code)
-            if (code !in 200..299) {
-                throw SyncException(errorMessage(code, text))
-            }
-            JSONObject(text)
+            code to readStream(conn, code)
+        } catch (e: SyncException) {
+            throw e
+        } catch (e: Exception) {
+            throw SyncException("Could not reach PC server: ${e.message}", e)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun postJsonRaw(url: String, token: String): Pair<Int, String> {
+        val conn = open(url, "POST", token)
+        return try {
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(0)
+            val code = conn.responseCode
+            code to readStream(conn, code)
         } catch (e: SyncException) {
             throw e
         } catch (e: Exception) {
@@ -324,10 +375,21 @@ class SyncClient(
         return stream?.bufferedReader()?.use { it.readText() } ?: ""
     }
 
-    private fun errorMessage(code: Int, body: String): String = when (code) {
-        401, 403 -> "Authentication failed (HTTP $code). Check your Sync Token."
-        404 -> "Endpoint not found (HTTP 404). Check your Server URL."
-        else -> "Server returned HTTP $code${if (body.isNotBlank()) ": ${body.take(120)}" else ""}"
+    private fun extractServerError(body: String): String? =
+        runCatching { JSONObject(body).optString("error").trim().ifBlank { null } }.getOrNull()
+
+    private fun errorMessage(code: Int, body: String, token: String): String {
+        val serverErr = extractServerError(body)
+        return when (code) {
+            401, 403 -> if (token.isBlank()) {
+                "Authentication failed (HTTP $code). Use the same Tailscale account as BarkBark Jarvis, or set your Sync Token."
+            } else {
+                "Authentication failed (HTTP $code). Check your Sync Token or Tailscale login."
+            }
+            404 -> "Endpoint not found (HTTP 404). Check your Server URL."
+            503 -> serverErr ?: "Server is temporarily unavailable (HTTP 503)."
+            else -> serverErr ?: "Server returned HTTP $code${if (body.isNotBlank()) ": ${body.take(120)}" else ""}"
+        }
     }
 
     companion object {

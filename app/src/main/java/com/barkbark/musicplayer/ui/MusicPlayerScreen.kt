@@ -659,7 +659,7 @@ private fun LibraryTab(
         if (visibleTracks.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "No synced tracks yet.\nConfigure your PC Tailscale URL in Settings and tap Sync PC.",
+                    text = "No synced tracks yet.\nConfigure your BarkBark Jarvis Tailscale address in Settings and tap Sync PC.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = BarkBarkColors.TextMuted,
                 )
@@ -752,19 +752,24 @@ private fun SettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // 1. PC Sync Server (Tailscale / LAN)
-        SettingsCard("PC Sync Server (Tailscale / LAN)") {
+        // 1. BarkBark Jarvis / PC Sync Server (Tailscale / LAN)
+        SettingsCard("BarkBark Jarvis / PC Sync Server") {
+            Text(
+                text = "Enter your BarkBark Jarvis Tailscale address (no token needed), or a standalone PC server like 100.x.y.z:8765.",
+                style = MaterialTheme.typography.bodySmall,
+                color = BarkBarkColors.TextMuted,
+            )
             OutlinedTextField(
                 value = serverUrl,
                 onValueChange = { serverUrl = it },
-                label = { Text("Server URL (e.g. http://100.x.y.z:8765)") },
+                label = { Text("Server address (e.g. pc-name.tailnet.ts.net)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = syncToken,
                 onValueChange = { syncToken = it },
-                label = { Text("Sync Token (optional)") },
+                label = { Text("Sync token (standalone server only)") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
@@ -788,14 +793,23 @@ private fun SettingsTab(
                     scope.launch {
                         serverMessage = try {
                             val h = withContext(Dispatchers.IO) { SyncClient().checkHealth(u, t) }
-                            "Connected: ${h.trackCount} tracks, ${h.playlistCount} playlists (${h.rgScannedCount} RG)."
+                            "Connected to ${h.serverName}: ${h.trackCount} tracks, ${h.playlistCount} playlists (${h.rgScannedCount} RG)."
                         } catch (e: Exception) {
                             "Failed: ${e.message}"
                         }
                     }
                 }) { Text("Test") }
 
-                OutlinedButton(onClick = onSyncNow, enabled = !syncBusy) {
+                OutlinedButton(
+                    onClick = {
+                        app.settingsStore.update {
+                            it.copy(serverUrl = serverUrl.trim(), syncToken = syncToken.trim())
+                        }
+                        SyncWorker.schedule(context, app.settingsStore.current)
+                        onSyncNow()
+                    },
+                    enabled = !syncBusy,
+                ) {
                     Text("Sync Now")
                 }
             }
