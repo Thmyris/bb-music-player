@@ -11,7 +11,7 @@ enum class ReplayGainMode(val label: String) {
 
     companion object {
         fun fromName(name: String?): ReplayGainMode =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: AUTO
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: TRACK
     }
 }
 
@@ -63,9 +63,9 @@ data class ReplayGainInfo(
 }
 
 data class ReplayGainSettings(
-    val mode: ReplayGainMode = ReplayGainMode.AUTO,
+    val mode: ReplayGainMode = ReplayGainMode.TRACK,
     val preampWithRgDb: Float = 0f,
-    val preampWithoutRgDb: Float = -4f,
+    val preampWithoutRgDb: Float = 0f,
     val preventClipping: Boolean = true,
     val scanAlbumGain: Boolean = false,
 )

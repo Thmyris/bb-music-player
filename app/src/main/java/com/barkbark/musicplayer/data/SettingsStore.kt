@@ -32,9 +32,9 @@ class SettingsStore(context: Context) {
         bluetoothDeviceFilter = prefs.getString(KEY_BT_DEVICE_FILTER, "") ?: "",
         appVolume = prefs.getFloat(KEY_APP_VOLUME, 1.0f).coerceIn(0f, 1f),
         replayGain = ReplayGainSettings(
-            mode = ReplayGainMode.fromName(prefs.getString(KEY_RG_MODE, ReplayGainMode.AUTO.name)),
+            mode = ReplayGainMode.fromName(prefs.getString(KEY_RG_MODE, ReplayGainMode.TRACK.name)),
             preampWithRgDb = prefs.getFloat(KEY_RG_PREAMP_WITH, 0f).coerceIn(-15f, 15f),
-            preampWithoutRgDb = prefs.getFloat(KEY_RG_PREAMP_WITHOUT, -4f).coerceIn(-15f, 15f),
+            preampWithoutRgDb = prefs.getFloat(KEY_RG_PREAMP_WITHOUT, 0f).coerceIn(-15f, 15f),
             preventClipping = prefs.getBoolean(KEY_RG_PREVENT_CLIPPING, true),
             scanAlbumGain = prefs.getBoolean(KEY_RG_SCAN_ALBUM_GAIN, false),
         ),

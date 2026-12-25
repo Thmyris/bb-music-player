@@ -1813,19 +1813,81 @@ private fun SettingsTab(
             }
         }
 
-        // 2. ReplayGain
-        SettingsCard("ReplayGain") {
+        // 2. ReplayGain (collapsible)
+        var rgExpanded by remember { mutableStateOf(false) }
+        var showAutoHelp by remember { mutableStateOf(false) }
+        val modeSummary = when (settings.replayGain.mode) {
+            ReplayGainMode.OFF -> "Off"
+            ReplayGainMode.TRACK -> "Track"
+            ReplayGainMode.ALBUM -> "Album"
+            ReplayGainMode.AUTO -> "Auto"
+        }
+        CollapsibleSettingsCard(
+            title = "ReplayGain",
+            summary = modeSummary,
+            expanded = rgExpanded,
+            onToggle = { rgExpanded = !rgExpanded },
+        ) {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 ReplayGainMode.entries.forEach { mode ->
+                    val chipLabel = when (mode) {
+                        ReplayGainMode.OFF -> "Off"
+                        ReplayGainMode.TRACK -> "Track (recommended)"
+                        ReplayGainMode.ALBUM -> "Album"
+                        ReplayGainMode.AUTO -> "Auto"
+                    }
                     FilterChip(
                         selected = settings.replayGain.mode == mode,
                         onClick = {
                             app.settingsStore.update { it.copy(replayGain = it.replayGain.copy(mode = mode)) }
                         },
-                        label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                        label = { Text(chipLabel) },
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (showAutoHelp) BarkBarkColors.Accent.copy(alpha = 0.2f)
+                            else BarkBarkColors.Background,
+                        )
+                        .border(
+                            1.dp,
+                            if (showAutoHelp) BarkBarkColors.Accent else BarkBarkColors.Border,
+                            CircleShape,
+                        )
+                        .clickable { showAutoHelp = !showAutoHelp },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "?",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (showAutoHelp) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
+                    )
+                }
+            }
+
+            if (showAutoHelp) {
+                Surface(
+                    color = BarkBarkColors.Background,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(10.dp)),
+                ) {
+                    Text(
+                        text = "Auto uses Album gain when playing in order and switches to Track gain when Shuffle is on (falling back to whichever tag the file has).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BarkBarkColors.TextMuted,
+                        modifier = Modifier.padding(10.dp),
                     )
                 }
             }
@@ -1852,46 +1914,120 @@ private fun SettingsTab(
                 },
             )
             HorizontalDivider(color = BarkBarkColors.Border)
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Scan type:", style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
-                FilterChip(
-                    selected = !settings.replayGain.scanAlbumGain,
-                    onClick = {
-                        app.settingsStore.update {
-                            it.copy(replayGain = it.replayGain.copy(scanAlbumGain = false))
-                        }
-                    },
-                    label = { Text("Track scan") },
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "ReplayGain works by looking at the tags inside file metadata. If you want it to work, you have to scan for the type you want to use and apply the tags.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextPrimary,
                 )
-                FilterChip(
-                    selected = settings.replayGain.scanAlbumGain,
-                    onClick = {
-                        app.settingsStore.update {
-                            it.copy(replayGain = it.replayGain.copy(scanAlbumGain = true))
-                        }
-                    },
-                    label = { Text("Album scan") },
+                Text(
+                    text = "Note: It will take a long time on mobile phones, so tagging on PC is recommended.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (scanBusy) {
-                    OutlinedButton(onClick = onCancelScan) { Text("Cancel Scan") }
-                } else {
-                    Button(
-                        onClick = { onScanDevice(false) },
-                        colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
-                    ) { Text("Scan Missing") }
-                    OutlinedButton(onClick = { onScanDevice(true) }) {
-                        Text("Rescan All")
+
+            // Grouped Scan section with a clean segmented toggle + equal-width action buttons
+            Surface(
+                color = BarkBarkColors.Background,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(12.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Scan type:",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BarkBarkColors.TextPrimary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(BarkBarkColors.Surface)
+                                .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(10.dp))
+                                .padding(3.dp),
+                        ) {
+                            val trackSelected = !settings.replayGain.scanAlbumGain
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (trackSelected) BarkBarkColors.Accent else Color.Transparent)
+                                    .clickable {
+                                        app.settingsStore.update {
+                                            it.copy(replayGain = it.replayGain.copy(scanAlbumGain = false))
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Track scan",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (trackSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (trackSelected) Color.White else BarkBarkColors.TextMuted,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (!trackSelected) BarkBarkColors.Accent else Color.Transparent)
+                                    .clickable {
+                                        app.settingsStore.update {
+                                            it.copy(replayGain = it.replayGain.copy(scanAlbumGain = true))
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Album scan",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (!trackSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (!trackSelected) Color.White else BarkBarkColors.TextMuted,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (scanBusy) {
+                            OutlinedButton(
+                                onClick = onCancelScan,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Cancel Scan") }
+                        } else {
+                            Button(
+                                onClick = { onScanDevice(false) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                            ) { Text("Scan Missing") }
+                            OutlinedButton(
+                                onClick = { onScanDevice(true) },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Rescan All") }
+                        }
+                    }
+
+                    scanStatus?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
                     }
                 }
-            }
-            scanStatus?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
             }
         }
 
@@ -1940,6 +2076,64 @@ private fun SettingsTab(
             }
             HorizontalDivider(color = BarkBarkColors.Border)
             GitHubTokenSection(app.updateManager)
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSettingsCard(
+    title: String,
+    summary: String? = null,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        color = BarkBarkColors.Surface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(14.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BarkBarkColors.TextHeading,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!expanded && !summary.isNullOrBlank()) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BarkBarkColors.TextMuted,
+                        )
+                    }
+                    Text(
+                        text = if (expanded) "\u25B4" else "\u25BE",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BarkBarkColors.TextMuted,
+                    )
+                }
+            }
+            if (expanded) {
+                content()
+            }
         }
     }
 }

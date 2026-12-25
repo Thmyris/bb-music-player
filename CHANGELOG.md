@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.18)
+
+- **Collapsible ReplayGain settings & cleaner scan UI:** made the **ReplayGain** section collapsible (`▾`/`▴`), defaulted mode to **Track (recommended)** and without-RG preamp to **+0.0 dB**, added a `?` help toggle explaining **Auto** mode, added metadata-tagging guidance notes, and redesigned the scan type selector as a segmented toggle grouped with equal-width **Scan Missing** / **Rescan All** buttons.
+
 ## v0.18 (2026-12-26)
 
 - **Pinned player transport controls:** pinned the seek bar, Play/Pause/Prev/Next/Shuffle/Repeat buttons, and volume slider to the bottom of the **Player** tab so long track titles or status messages never shift the playback controls.
