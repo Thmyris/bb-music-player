@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider path where UpdateManager stages a downloaded APK for Android's installer.
+     Copy unchanged into app/src/main/res/xml/update_paths.xml. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

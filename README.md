@@ -1,0 +1,49 @@
+<p align="center">
+  <img src="docs/logo.png" width="128" alt="BarkBark Music Player">
+</p>
+
+# BarkBark Music Player
+
+A lightweight, focused BarkBark Suite Android music player with passive Tailscale PC syncing, full ReplayGain 2.0 (playback + scanning on both phone and PC), Android Auto, MediaStyle notification controls, Bluetooth auto-play, an independent in-app volume slider, and GitHub Releases self-updates.
+
+## Features
+
+- **Core playback:** Play/Pause, Next, Previous, Seek bar, Shuffle, Repeat (Off / All / One), and Playlists.
+- **Independent in-app volume slider:** Adjust playback volume inside the app independently from Android's system media volume.
+- **ReplayGain 2.0 (EBU R128 @ -18 LUFS):**
+  - Real-time ExoPlayer PCM `AudioProcessor` with `Off`, `Track`, `Album`, and `Auto` (Album sequentially / Track on shuffle) modes, separate preamps for tagged vs. untagged tracks, and peak clipping prevention.
+  - Parses embedded tags from FLAC, Ogg Vorbis, Opus (`R128_*_GAIN` with +5 dB offset), MP3 (ID3v2 `TXXX`/`RVA2` & APEv2), and MP4/M4A.
+  - Built-in **on-device** EBU R128 scanner (`MediaCodec` + ITU-R BS.1770-4) and **PC-side** scanner (`ffmpeg ebur128` with pure-Python WAV fallback).
+- **Passive Tailscale / LAN PC sync:** Background WorkManager differential sync pulls new/changed tracks and `.m3u`/`.m3u8` + folder playlists from your PC server for offline playback.
+- **Android Auto & Media Notification:** Powered by Jetpack Media3 `MediaLibraryService` for system media notifications, lockscreen controls, and Android Auto browsing/playback.
+- **Bluetooth Auto-Play:** Automatically resumes playback when a Bluetooth audio device connects (with optional comma-separated device name filter).
+- **BarkBark Self-Updater:** In-app update checks from GitHub Releases (supports both public and private repos via guided read-only token setup in Settings).
+
+## PC Sync Server (Tailscale / LAN)
+
+Zero third-party Python dependencies (Python 3.10+; `ffmpeg` on PATH enables fast PC-side ReplayGain scanning across all formats):
+
+```powershell
+python pc_server/server.py --music "D:\Music" --port 8765 --token "your-secret" --scan-on-start
+```
+
+Or double-click `Start PC Server.bat` on Windows for guided first-time setup. The server automatically prints your Tailscale IP (`http://100.x.y.z:8765`) and LAN IP to enter in the app's **Settings → PC Sync Server**.
+
+## Build & Tests
+
+```powershell
+# Android unit tests (ReplayGain DSP, tag parser, EBU R128 analyzer, sync client, Bluetooth, updater)
+.\gradlew.bat testDebugUnitTest
+
+# PC server unit & integration tests
+python -m unittest pc_server/test_server.py -v
+
+# Build release APK
+.\gradlew.bat assembleRelease
+```
+
+To regenerate icons (requires `BARKBARK_ASSETS` pointing to the BarkBark suite assets directory):
+
+```powershell
+python tools/make_icon.py
+```

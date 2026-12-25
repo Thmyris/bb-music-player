@@ -1,0 +1,196 @@
+package com.barkbark.musicplayer.sync
+
+import com.barkbark.musicplayer.data.LibraryStore
+import com.barkbark.musicplayer.model.ReplayGainInfo
+import com.sun.net.httpserver.HttpServer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
+
+class SyncClientTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private lateinit var server: HttpServer
+    private lateinit var baseUrl: String
+    private val token = "secret-tailscale-token"
+    private val trackDownloads = AtomicInteger(0)
+    private var serveSecondTrack = true
+
+    private val track1Bytes = "FAKE-AUDIO-TRACK-ONE-BYTES".toByteArray()
+    private val track2Bytes = "FAKE-AUDIO-TRACK-TWO-LONGER-BYTES".toByteArray()
+
+    @Before
+    fun setUp() {
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/health") { ex ->
+            if (ex.requestHeaders.getFirst("X-Sync-Token") != token) {
+                ex.sendResponseHeaders(401, -1)
+                ex.close()
+                return@createContext
+            }
+            val body = JSONObject().apply {
+                put("server", "BarkBark Music Server")
+                put("version", "0.10")
+                put("track_count", if (serveSecondTrack) 2 else 1)
+                put("playlist_count", 1)
+                put("scanning_replaygain", false)
+                put("rg_scanned_count", 1)
+            }.toString().toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+
+        server.createContext("/api/manifest") { ex ->
+            if (ex.requestHeaders.getFirst("X-Sync-Token") != token) {
+                ex.sendResponseHeaders(401, -1)
+                ex.close()
+                return@createContext
+            }
+            val tracks = JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("id", "t1")
+                        put("title", "Track One")
+                        put("artist", "Artist A")
+                        put("album", "Album X")
+                        put("relative_path", "Album X/track1.mp3")
+                        put("size", track1Bytes.size)
+                        put("mtime", 1700000000.0)
+                        put(
+                            "replaygain",
+                            JSONObject().apply {
+                                put("track_gain_db", -5.2)
+                                put("track_peak", 0.95)
+                                put("source", "ffmpeg-ebur128")
+                            },
+                        )
+                    },
+                )
+                if (serveSecondTrack) {
+                    put(
+                        JSONObject().apply {
+                            put("id", "t2")
+                            put("title", "Track Two")
+                            put("artist", "Artist A")
+                            put("album", "Album X")
+                            put("relative_path", "Album X/track2.mp3")
+                            put("size", track2Bytes.size)
+                            put("mtime", 1700000005.0)
+                        },
+                    )
+                }
+            }
+            val playlists = JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("id", "pl1")
+                        put("name", "Favorites")
+                        put("track_ids", JSONArray(if (serveSecondTrack) listOf("t1", "t2") else listOf("t1")))
+                    },
+                )
+            }
+            val body = JSONObject().apply {
+                put("tracks", tracks)
+                put("playlists", playlists)
+            }.toString().toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+
+        server.createContext("/api/file/") { ex ->
+            if (ex.requestHeaders.getFirst("X-Sync-Token") != token) {
+                ex.sendResponseHeaders(401, -1)
+                ex.close()
+                return@createContext
+            }
+            val id = ex.requestURI.path.removePrefix("/api/file/")
+            val payload = when (id) {
+                "t1" -> track1Bytes
+                "t2" -> track2Bytes
+                else -> null
+            }
+            if (payload == null) {
+                ex.sendResponseHeaders(404, -1)
+                ex.close()
+                return@createContext
+            }
+            trackDownloads.incrementAndGet()
+            ex.sendResponseHeaders(200, payload.size.toLong())
+            ex.responseBody.use { it.write(payload) }
+        }
+
+        server.start()
+        baseUrl = "http://127.0.0.1:${server.address.port}"
+    }
+
+    @After
+    fun tearDown() {
+        server.stop(0)
+    }
+
+    @Test
+    fun syncDownloadsDeltaSkipsUpToDateAndCleansOrphans() {
+        val store = LibraryStore(tmp.newFolder("lib"))
+        val client = SyncClient()
+
+        // Health check succeeds with valid token
+        val health = client.checkHealth(baseUrl, token)
+        assertEquals(2, health.trackCount)
+
+        // First sync downloads both tracks
+        val r1 = client.syncNow(baseUrl, token, store)
+        assertEquals(2, r1.downloaded)
+        assertEquals(0, r1.skippedUpToDate)
+        assertEquals(2, store.current.tracks.size)
+        assertEquals(1, store.current.playlists.size)
+        assertEquals(-5.2f, store.current.trackById["t1"]?.replayGain?.trackGainDb!!, 0.01f)
+
+        // Save an on-device RG override for t2 and verify it survives subsequent syncs
+        store.saveReplayGainOverrides(mapOf("t2" to ReplayGainInfo(trackGainDb = -3.3f, trackPeak = 0.8f, source = "scanned-android")))
+
+        // Second sync skips both tracks (zero downloads)
+        val r2 = client.syncNow(baseUrl, token, store)
+        assertEquals(0, r2.downloaded)
+        assertEquals(2, r2.skippedUpToDate)
+        assertEquals(2, trackDownloads.get())
+        assertEquals(-3.3f, store.current.trackById["t2"]?.replayGain?.trackGainDb!!, 0.01f)
+
+        // Remove track 2 on server -> third sync cleans orphan file from disk
+        val t2Path = store.current.trackById["t2"]!!.localPath
+        assertTrue(File(t2Path).isFile)
+        serveSecondTrack = false
+
+        val r3 = client.syncNow(baseUrl, token, store)
+        assertEquals(0, r3.downloaded)
+        assertEquals(1, r3.deletedOrphans)
+        assertEquals(1, store.current.tracks.size)
+        assertFalse(File(t2Path).exists())
+    }
+
+    @Test(expected = SyncClient.SyncException::class)
+    fun rejectsBadAuthToken() {
+        SyncClient().checkHealth(baseUrl, "wrong-token")
+    }
+
+    @Test
+    fun normalizesBareTailscaleHostPort() {
+        val client = SyncClient()
+        assertEquals("http://100.64.1.2:8765", client.normalizeBaseUrl("100.64.1.2:8765/"))
+        assertEquals("https://pc.tailnet.ts.net", client.normalizeBaseUrl("https://pc.tailnet.ts.net/"))
+        assertNotNull(SyncClient.safeLocalFileName("abc123", "dir/My Song.FLAC"))
+        assertEquals("abc123.flac", SyncClient.safeLocalFileName("abc123", "dir/My Song.FLAC"))
+    }
+}

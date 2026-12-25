@@ -1,0 +1,165 @@
+package com.barkbark.musicplayer.model
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class ReplayGainMode(val label: String) {
+    OFF("Off"),
+    TRACK("Track"),
+    ALBUM("Album"),
+    AUTO("Auto (Album / Track on shuffle)");
+
+    companion object {
+        fun fromName(name: String?): ReplayGainMode =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: AUTO
+    }
+}
+
+data class ReplayGainInfo(
+    val trackGainDb: Float? = null,
+    val trackPeak: Float? = null,
+    val albumGainDb: Float? = null,
+    val albumPeak: Float? = null,
+    val source: String = "tag",
+) {
+    fun hasAnyGain(): Boolean = trackGainDb != null || albumGainDb != null
+
+    fun mergeWith(fallback: ReplayGainInfo?): ReplayGainInfo {
+        if (fallback == null) return this
+        return ReplayGainInfo(
+            trackGainDb = trackGainDb ?: fallback.trackGainDb,
+            trackPeak = trackPeak ?: fallback.trackPeak,
+            albumGainDb = albumGainDb ?: fallback.albumGainDb,
+            albumPeak = albumPeak ?: fallback.albumPeak,
+            source = if (hasAnyGain()) source else fallback.source,
+        )
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        trackGainDb?.let { put("track_gain_db", it.toDouble()) }
+        trackPeak?.let { put("track_peak", it.toDouble()) }
+        albumGainDb?.let { put("album_gain_db", it.toDouble()) }
+        albumPeak?.let { put("album_peak", it.toDouble()) }
+        put("source", source)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): ReplayGainInfo? {
+            if (obj == null) return null
+            val tg = if (obj.has("track_gain_db") && !obj.isNull("track_gain_db")) obj.optDouble("track_gain_db").toFloat() else null
+            val tp = if (obj.has("track_peak") && !obj.isNull("track_peak")) obj.optDouble("track_peak").toFloat() else null
+            val ag = if (obj.has("album_gain_db") && !obj.isNull("album_gain_db")) obj.optDouble("album_gain_db").toFloat() else null
+            val ap = if (obj.has("album_peak") && !obj.isNull("album_peak")) obj.optDouble("album_peak").toFloat() else null
+            if (tg == null && tp == null && ag == null && ap == null) return null
+            return ReplayGainInfo(
+                trackGainDb = tg,
+                trackPeak = tp,
+                albumGainDb = ag,
+                albumPeak = ap,
+                source = obj.optString("source", "manifest"),
+            )
+        }
+    }
+}
+
+data class ReplayGainSettings(
+    val mode: ReplayGainMode = ReplayGainMode.AUTO,
+    val preampWithRgDb: Float = 0f,
+    val preampWithoutRgDb: Float = -4f,
+    val preventClipping: Boolean = true,
+)
+
+data class PlayerSettings(
+    val serverUrl: String = "",
+    val syncToken: String = "",
+    val autoSyncEnabled: Boolean = true,
+    val syncIntervalHours: Int = 6,
+    val wifiOnlySync: Boolean = false,
+    val bluetoothAutoPlay: Boolean = true,
+    val bluetoothDeviceFilter: String = "",
+    val appVolume: Float = 1.0f,
+    val replayGain: ReplayGainSettings = ReplayGainSettings(),
+)
+
+data class Track(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val relativePath: String,
+    val localPath: String,
+    val size: Long,
+    val mtime: Double,
+    val durationMs: Long = 0L,
+    val replayGain: ReplayGainInfo? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("artist", artist)
+        put("album", album)
+        put("relative_path", relativePath)
+        put("local_path", localPath)
+        put("size", size)
+        put("mtime", mtime)
+        put("duration_ms", durationMs)
+        replayGain?.let { put("replaygain", it.toJson()) }
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): Track = Track(
+            id = obj.getString("id"),
+            title = obj.optString("title", ""),
+            artist = obj.optString("artist", ""),
+            album = obj.optString("album", ""),
+            relativePath = obj.optString("relative_path", ""),
+            localPath = obj.optString("local_path", ""),
+            size = obj.optLong("size", 0L),
+            mtime = obj.optDouble("mtime", 0.0),
+            durationMs = obj.optLong("duration_ms", 0L),
+            replayGain = ReplayGainInfo.fromJson(obj.optJSONObject("replaygain")),
+        )
+    }
+}
+
+data class Playlist(
+    val id: String,
+    val name: String,
+    val trackIds: List<String>,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("track_ids", JSONArray(trackIds))
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): Playlist {
+            val arr = obj.optJSONArray("track_ids") ?: JSONArray()
+            val ids = List(arr.length()) { arr.getString(it) }
+            return Playlist(
+                id = obj.getString("id"),
+                name = obj.optString("name", "Playlist"),
+                trackIds = ids,
+            )
+        }
+    }
+}
+
+data class LibrarySnapshot(
+    val tracks: List<Track> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+    val lastSyncEpochMs: Long = 0L,
+) {
+    val trackById: Map<String, Track> = tracks.associateBy { it.id }
+
+    fun tracksForPlaylist(playlistId: String?): List<Track> {
+        if (playlistId == null || playlistId == ALL_TRACKS_PLAYLIST_ID) return tracks
+        val pl = playlists.firstOrNull { it.id == playlistId } ?: return tracks
+        return pl.trackIds.mapNotNull { trackById[it] }
+    }
+
+    companion object {
+        const val ALL_TRACKS_PLAYLIST_ID = "__all__"
+    }
+}

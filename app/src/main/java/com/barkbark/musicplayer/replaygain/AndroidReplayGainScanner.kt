@@ -1,0 +1,184 @@
+package com.barkbark.musicplayer.replaygain
+
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import com.barkbark.musicplayer.model.ReplayGainInfo
+import com.barkbark.musicplayer.model.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.ByteOrder
+import kotlin.coroutines.coroutineContext
+
+/**
+ * On-device ReplayGain 2.0 scanner using Android's [MediaExtractor] + [MediaCodec] to decode
+ * any supported audio file (MP3, FLAC, OGG, Opus, M4A, WAV) to PCM and analyze it via [EbuR128Analyzer].
+ */
+object AndroidReplayGainScanner {
+
+    data class ScanProgress(
+        val completed: Int,
+        val total: Int,
+        val currentTrackTitle: String,
+    )
+
+    suspend fun scanTrack(file: File): EbuR128Analyzer.TrackAnalysis? = withContext(Dispatchers.IO) {
+        if (!file.isFile || file.length() == 0L) return@withContext null
+
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(file.absolutePath)
+            var audioTrackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    format = fmt
+                    break
+                }
+            }
+            if (audioTrackIndex < 0 || format == null) return@withContext null
+
+            extractor.selectTrack(audioTrackIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext null
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var analyzer = EbuR128Analyzer(sampleRate, channels)
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var shortScratch = ShortArray(8192)
+
+            while (!outputDone) {
+                coroutineContext.ensureActive()
+
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val read = extractor.readSampleData(inBuf, 0)
+                            if (read < 0) {
+                                codec.queueInputBuffer(
+                                    inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                                )
+                                inputDone = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                when {
+                    outIdx >= 0 -> {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && bufferInfo.size > 0) {
+                            outBuf.position(bufferInfo.offset)
+                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                            val pcmShorts = bufferInfo.size / 2
+                            if (shortScratch.size < pcmShorts) {
+                                shortScratch = ShortArray(pcmShorts)
+                            }
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shortScratch, 0, pcmShorts)
+                            analyzer.processPcm16(shortScratch, pcmShorts)
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val newFmt = codec.outputFormat
+                        val newRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        val newCh = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (newRate != sampleRate || newCh != channels) {
+                            sampleRate = newRate
+                            channels = newCh
+                            analyzer = EbuR128Analyzer(sampleRate, channels)
+                        }
+                    }
+                }
+            }
+            analyzer.finish()
+        } finally {
+            try {
+                codec?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                codec?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Scans a list of tracks, grouping by album (or parent folder if album is blank) to compute
+     * both Track Gain/Peak and Album Gain/Peak.
+     */
+    suspend fun scanTracks(
+        tracks: List<Track>,
+        forceRescan: Boolean = false,
+        onProgress: (ScanProgress) -> Unit = {},
+    ): Map<String, ReplayGainInfo> = withContext(Dispatchers.IO) {
+        val candidates = if (forceRescan) {
+            tracks
+        } else {
+            tracks.filter { it.replayGain?.hasAnyGain() != true }
+        }
+        val analyses = LinkedHashMap<String, Pair<Track, EbuR128Analyzer.TrackAnalysis>>()
+        candidates.forEachIndexed { index, track ->
+            coroutineContext.ensureActive()
+            onProgress(ScanProgress(index, candidates.size, track.title.ifBlank { track.relativePath }))
+            val file = File(track.localPath)
+            val analysis = scanTrack(file)
+            if (analysis != null) {
+                analyses[track.id] = track to analysis
+            }
+        }
+        onProgress(ScanProgress(candidates.size, candidates.size, ""))
+
+        // Group by album (falling back to parent directory of relativePath) for Album Gain
+        val byAlbum = analyses.values.groupBy { (track, _) ->
+            track.album.trim().ifBlank {
+                track.relativePath.substringBeforeLast('/', "")
+            }.lowercase()
+        }
+
+        val results = LinkedHashMap<String, ReplayGainInfo>()
+        for ((albumKey, group) in byAlbum) {
+            val (albumGain, albumPeak) = if (albumKey.isNotBlank() && group.size > 1) {
+                EbuR128Analyzer.computeAlbumGain(group.map { it.second })
+            } else {
+                null to null
+            }
+            for ((track, analysis) in group) {
+                results[track.id] = ReplayGainInfo(
+                    trackGainDb = analysis.trackGainDb,
+                    trackPeak = analysis.trackPeak,
+                    albumGainDb = albumGain ?: analysis.trackGainDb,
+                    albumPeak = albumPeak ?: analysis.trackPeak,
+                    source = "scanned-android",
+                )
+            }
+        }
+        results
+    }
+}

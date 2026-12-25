@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.BarkBarkMusicPlayer" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bb_background</item>
+        <item name="android:statusBarColor">@color/bb_background</item>
+        <item name="android:navigationBarColor">@color/bb_background</item>
+    </style>
+
+    <color name="bb_background">#1A1A1A</color>
+</resources>

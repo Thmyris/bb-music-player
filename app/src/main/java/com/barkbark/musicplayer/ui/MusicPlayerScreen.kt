@@ -1,0 +1,1057 @@
+package com.barkbark.musicplayer.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
+import com.barkbark.musicplayer.MusicPlayerApp
+import com.barkbark.musicplayer.model.LibrarySnapshot
+import com.barkbark.musicplayer.model.PlayerSettings
+import com.barkbark.musicplayer.model.ReplayGainMode
+import com.barkbark.musicplayer.model.Track
+import com.barkbark.musicplayer.playback.PlaybackUiState
+import com.barkbark.musicplayer.playback.PlayerControllerHolder
+import com.barkbark.musicplayer.replaygain.AndroidReplayGainScanner
+import com.barkbark.musicplayer.replaygain.ReplayGainCalculator
+import com.barkbark.musicplayer.sync.SyncClient
+import com.barkbark.musicplayer.sync.SyncWorker
+import com.barkbark.musicplayer.ui.theme.BarkBarkColors
+import com.barkbark.update.GitHubTokenSection
+import com.barkbark.update.UpdateDialogs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private enum class Tab(val label: String) {
+    PLAYER("Player"),
+    LIBRARY("Library"),
+    SETTINGS("Settings"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BarkBarkMusicRoot(
+    app: MusicPlayerApp,
+    controller: PlayerControllerHolder,
+    onRequestBluetoothPermission: () -> Unit,
+) {
+    val settings by app.settingsStore.settings.collectAsStateWithLifecycle()
+    val library by app.libraryStore.library.collectAsStateWithLifecycle()
+    val playback by controller.state.collectAsStateWithLifecycle()
+    val liveRg by app.liveReplayGain.collectAsStateWithLifecycle()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedPlaylistId by remember { mutableStateOf(LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID) }
+
+    val scope = rememberCoroutineScope()
+    var syncBusy by remember { mutableStateOf(false) }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
+    var syncFraction by remember { mutableFloatStateOf(0f) }
+
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+    var scanStatus by remember { mutableStateOf<String?>(null) }
+    var scanFraction by remember { mutableFloatStateOf(0f) }
+
+    fun runSync() {
+        if (syncBusy) return
+        val cfg = app.settingsStore.current
+        if (cfg.serverUrl.isBlank()) {
+            syncStatus = "Set your PC Tailscale Server URL in Settings first."
+            return
+        }
+        syncBusy = true
+        syncFraction = 0f
+        syncStatus = "Connecting to PC server\u2026"
+        scope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    SyncClient().syncNow(
+                        serverUrl = cfg.serverUrl,
+                        token = cfg.syncToken,
+                        libraryStore = app.libraryStore,
+                        onProgress = { p ->
+                            val frac = if (p.totalToDownload > 0) {
+                                p.completedFiles.toFloat() / p.totalToDownload
+                            } else 1f
+                            syncFraction = frac
+                            syncStatus = if (p.currentFileName.isNotBlank()) {
+                                "Downloading ${p.completedFiles + 1}/${p.totalToDownload}: ${p.currentFileName}"
+                            } else {
+                                "Finishing sync\u2026"
+                            }
+                        },
+                    )
+                }
+                syncStatus = "Synced ${res.totalTracks} tracks (${res.downloaded} new, ${res.skippedUpToDate} up to date)."
+            } catch (e: Exception) {
+                syncStatus = "Sync failed: ${e.message}"
+            } finally {
+                syncBusy = false
+            }
+        }
+    }
+
+    fun runDeviceReplayGainScan(forceRescan: Boolean) {
+        if (scanJob?.isActive == true) return
+        val tracks = app.libraryStore.current.tracks
+        if (tracks.isEmpty()) {
+            scanStatus = "No synced tracks to scan."
+            return
+        }
+        scanFraction = 0f
+        scanStatus = "Scanning ReplayGain\u2026"
+        scanJob = scope.launch {
+            try {
+                val scanned = AndroidReplayGainScanner.scanTracks(
+                    tracks = tracks,
+                    forceRescan = forceRescan,
+                    onProgress = { p ->
+                        scanFraction = if (p.total > 0) p.completed.toFloat() / p.total else 1f
+                        scanStatus = if (p.currentTrackTitle.isNotBlank()) {
+                            "Scanning ${p.completed + 1}/${p.total}: ${p.currentTrackTitle}"
+                        } else {
+                            "Saving ReplayGain results\u2026"
+                        }
+                    },
+                )
+                withContext(Dispatchers.IO) {
+                    app.libraryStore.saveReplayGainOverrides(scanned)
+                }
+                scanStatus = if (scanned.isEmpty()) {
+                    "All tracks already have ReplayGain."
+                } else {
+                    "Scanned ReplayGain for ${scanned.size} track(s)."
+                }
+            } catch (e: Exception) {
+                scanStatus = "Scan stopped: ${e.message ?: "cancelled"}"
+            } finally {
+                scanJob = null
+            }
+        }
+    }
+
+    UpdateDialogs(app.updateManager)
+
+    Scaffold(
+        containerColor = BarkBarkColors.Background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "BarkBark Music Player",
+                        color = BarkBarkColors.TextHeading,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = BarkBarkColors.Surface,
+                    titleContentColor = BarkBarkColors.TextHeading,
+                ),
+            )
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = BarkBarkColors.Surface,
+                tonalElevation = 0.dp,
+            ) {
+                Tab.entries.forEachIndexed { idx, tab ->
+                    val icon = when (tab) {
+                        Tab.PLAYER -> AppIcons.MusicNote
+                        Tab.LIBRARY -> AppIcons.LibraryMusic
+                        Tab.SETTINGS -> AppIcons.Settings
+                    }
+                    NavigationBarItem(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        icon = { Icon(icon, contentDescription = tab.label) },
+                        label = { Text(tab.label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = BarkBarkColors.Accent,
+                            selectedTextColor = BarkBarkColors.Accent,
+                            indicatorColor = BarkBarkColors.AccentDim,
+                            unselectedIconColor = BarkBarkColors.TextMuted,
+                            unselectedTextColor = BarkBarkColors.TextMuted,
+                        ),
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            when (Tab.entries[selectedTab]) {
+                Tab.PLAYER -> PlayerTab(
+                    playback = playback,
+                    settings = settings,
+                    liveRg = liveRg,
+                    trackCount = library.tracks.size,
+                    onTogglePlayPause = controller::togglePlayPause,
+                    onSkipNext = controller::skipNext,
+                    onSkipPrevious = controller::skipPrevious,
+                    onSeekTo = controller::seekTo,
+                    onToggleShuffle = controller::toggleShuffle,
+                    onCycleRepeat = controller::cycleRepeatMode,
+                    onVolumeChange = { vol ->
+                        app.settingsStore.update { it.copy(appVolume = vol) }
+                    },
+                    onOpenLibrary = { selectedTab = Tab.LIBRARY.ordinal },
+                )
+
+                Tab.LIBRARY -> LibraryTab(
+                    library = library,
+                    selectedPlaylistId = selectedPlaylistId,
+                    currentTrackId = playback.currentTrackId,
+                    syncBusy = syncBusy,
+                    syncFraction = syncFraction,
+                    syncStatus = syncStatus,
+                    scanBusy = scanJob?.isActive == true,
+                    scanFraction = scanFraction,
+                    scanStatus = scanStatus,
+                    onSelectPlaylist = { selectedPlaylistId = it },
+                    onPlayTrack = { tracks, index, plId ->
+                        controller.playTracks(tracks, index, plId)
+                        selectedTab = Tab.PLAYER.ordinal
+                    },
+                    onSyncNow = ::runSync,
+                    onScanMissing = { runDeviceReplayGainScan(forceRescan = false) },
+                    onCancelScan = { scanJob?.cancel() },
+                )
+
+                Tab.SETTINGS -> SettingsTab(
+                    app = app,
+                    settings = settings,
+                    syncBusy = syncBusy,
+                    syncStatus = syncStatus,
+                    scanBusy = scanJob?.isActive == true,
+                    scanStatus = scanStatus,
+                    onSyncNow = ::runSync,
+                    onScanDevice = ::runDeviceReplayGainScan,
+                    onCancelScan = { scanJob?.cancel() },
+                    onRequestBluetoothPermission = onRequestBluetoothPermission,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerTab(
+    playback: PlaybackUiState,
+    settings: PlayerSettings,
+    liveRg: ReplayGainCalculator.AppliedGain,
+    trackCount: Int,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onOpenLibrary: () -> Unit,
+) {
+    var draggingSeek by remember { mutableStateOf(false) }
+    var dragPositionMs by remember { mutableFloatStateOf(0f) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Artwork placeholder card
+        Box(
+            modifier = Modifier
+                .size(200.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(BarkBarkColors.Surface)
+                .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(20.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = AppIcons.MusicNote,
+                contentDescription = null,
+                tint = BarkBarkColors.Accent,
+                modifier = Modifier.size(88.dp),
+            )
+        }
+
+        // Track info
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = playback.title.ifBlank {
+                    if (trackCount == 0) "No music synced yet" else "Ready to play"
+                },
+                style = MaterialTheme.typography.titleLarge,
+                color = BarkBarkColors.TextHeading,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (playback.artist.isNotBlank() || playback.album.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                val subtitle = listOf(playback.artist, playback.album)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" \u2022 ")
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BarkBarkColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Live ReplayGain pill
+        Surface(
+            color = BarkBarkColors.Surface,
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier.border(1.dp, BarkBarkColors.Border, RoundedCornerShape(999.dp)),
+        ) {
+            val rgText = if (settings.replayGain.mode == ReplayGainMode.OFF) {
+                "ReplayGain: Off"
+            } else {
+                val sign = if (liveRg.effectiveGainDb >= 0f) "+" else ""
+                val clip = if (liveRg.clippedPrevented) " \u2022 Clip guard" else ""
+                "RG ${liveRg.sourceLabel}: $sign${String.format(Locale.US, "%.1f", liveRg.effectiveGainDb)} dB$clip"
+            }
+            Text(
+                text = rgText,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (settings.replayGain.mode == ReplayGainMode.OFF) {
+                    BarkBarkColors.TextMuted
+                } else {
+                    BarkBarkColors.Accent
+                },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
+
+        // Seek bar
+        Column(Modifier.fillMaxWidth()) {
+            val duration = playback.durationMs.coerceAtLeast(1L)
+            val displayPos = if (draggingSeek) dragPositionMs.toLong() else playback.positionMs
+            Slider(
+                value = displayPos.coerceIn(0L, duration).toFloat(),
+                onValueChange = {
+                    draggingSeek = true
+                    dragPositionMs = it
+                },
+                onValueChangeFinished = {
+                    onSeekTo(dragPositionMs.toLong())
+                    draggingSeek = false
+                },
+                valueRange = 0f..duration.toFloat(),
+                colors = SliderDefaults.colors(
+                    thumbColor = BarkBarkColors.Accent,
+                    activeTrackColor = BarkBarkColors.Accent,
+                    inactiveTrackColor = BarkBarkColors.Border,
+                ),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatDuration(displayPos), style = MaterialTheme.typography.labelSmall, color = BarkBarkColors.TextMuted)
+                Text(formatDuration(playback.durationMs), style = MaterialTheme.typography.labelSmall, color = BarkBarkColors.TextMuted)
+            }
+        }
+
+        // Main transport controls (Shuffle, Prev, Play/Pause, Next, Repeat)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onToggleShuffle) {
+                Icon(
+                    imageVector = AppIcons.Shuffle,
+                    contentDescription = "Shuffle",
+                    tint = if (playback.shuffleEnabled) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
+                )
+            }
+            IconButton(onClick = onSkipPrevious, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = AppIcons.SkipPrevious,
+                    contentDescription = "Previous",
+                    tint = BarkBarkColors.TextHeading,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(68.dp)
+                    .clip(CircleShape)
+                    .background(BarkBarkColors.Accent)
+                    .clickable(onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (playback.isPlaying) AppIcons.Pause else AppIcons.Play,
+                    contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(38.dp),
+                )
+            }
+            IconButton(onClick = onSkipNext, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = AppIcons.SkipNext,
+                    contentDescription = "Next",
+                    tint = BarkBarkColors.TextHeading,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            IconButton(onClick = onCycleRepeat) {
+                val isRepeatOne = playback.repeatMode == Player.REPEAT_MODE_ONE
+                val isRepeatOn = playback.repeatMode != Player.REPEAT_MODE_OFF
+                Icon(
+                    imageVector = if (isRepeatOne) AppIcons.RepeatOne else AppIcons.Repeat,
+                    contentDescription = "Repeat",
+                    tint = if (isRepeatOn) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
+                )
+            }
+        }
+
+        // Independent In-App Volume Slider
+        Surface(
+            color = BarkBarkColors.Surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(14.dp)),
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = AppIcons.VolumeUp,
+                            contentDescription = "App volume",
+                            tint = BarkBarkColors.TextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("App Volume", style = MaterialTheme.typography.labelLarge, color = BarkBarkColors.TextPrimary)
+                    }
+                    Text(
+                        text = "${(settings.appVolume * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BarkBarkColors.Accent,
+                    )
+                }
+                Slider(
+                    value = settings.appVolume,
+                    onValueChange = onVolumeChange,
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = BarkBarkColors.Accent,
+                        activeTrackColor = BarkBarkColors.Accent,
+                        inactiveTrackColor = BarkBarkColors.Border,
+                    ),
+                )
+            }
+        }
+
+        if (trackCount == 0) {
+            OutlinedButton(onClick = onOpenLibrary) {
+                Text("Go to Library / Sync")
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryTab(
+    library: LibrarySnapshot,
+    selectedPlaylistId: String,
+    currentTrackId: String?,
+    syncBusy: Boolean,
+    syncFraction: Float,
+    syncStatus: String?,
+    scanBusy: Boolean,
+    scanFraction: Float,
+    scanStatus: String?,
+    onSelectPlaylist: (String) -> Unit,
+    onPlayTrack: (List<Track>, Int, String) -> Unit,
+    onSyncNow: () -> Unit,
+    onScanMissing: () -> Unit,
+    onCancelScan: () -> Unit,
+) {
+    val visibleTracks = remember(library, selectedPlaylistId) {
+        library.tracksForPlaylist(selectedPlaylistId)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        // Action bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = onSyncNow,
+                enabled = !syncBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(AppIcons.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (syncBusy) "Syncing\u2026" else "Sync PC")
+            }
+            if (scanBusy) {
+                OutlinedButton(onClick = onCancelScan) { Text("Cancel Scan") }
+            } else {
+                OutlinedButton(onClick = onScanMissing, enabled = library.tracks.isNotEmpty()) {
+                    Text("Scan RG")
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "${visibleTracks.size} tracks",
+                style = MaterialTheme.typography.labelMedium,
+                color = BarkBarkColors.TextMuted,
+            )
+        }
+
+        if (syncBusy || syncStatus != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                if (syncBusy) {
+                    LinearProgressIndicator(
+                        progress = { syncFraction },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = BarkBarkColors.Accent,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                syncStatus?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+                }
+            }
+        }
+
+        if (scanBusy || scanStatus != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                if (scanBusy) {
+                    LinearProgressIndicator(
+                        progress = { scanFraction },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = BarkBarkColors.Accent,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                scanStatus?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+                }
+            }
+        }
+
+        // Playlist filter chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = selectedPlaylistId == LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID,
+                onClick = { onSelectPlaylist(LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID) },
+                label = { Text("All (${library.tracks.size})") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = BarkBarkColors.AccentDim,
+                    selectedLabelColor = BarkBarkColors.TextHeading,
+                ),
+            )
+            library.playlists.forEach { pl ->
+                FilterChip(
+                    selected = selectedPlaylistId == pl.id,
+                    onClick = { onSelectPlaylist(pl.id) },
+                    label = { Text("${pl.name} (${pl.trackIds.size})") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = BarkBarkColors.AccentDim,
+                        selectedLabelColor = BarkBarkColors.TextHeading,
+                    ),
+                )
+            }
+        }
+
+        HorizontalDivider(color = BarkBarkColors.Border)
+
+        if (visibleTracks.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "No synced tracks yet.\nConfigure your PC Tailscale URL in Settings and tap Sync PC.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BarkBarkColors.TextMuted,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                itemsIndexed(visibleTracks, key = { _, t -> t.id }) { idx, track ->
+                    val isCurrent = track.id == currentTrackId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (isCurrent) BarkBarkColors.AccentDim.copy(alpha = 0.4f) else Color.Transparent)
+                            .clickable { onPlayTrack(visibleTracks, idx, selectedPlaylistId) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = track.title.ifBlank { track.relativePath.substringAfterLast('/') },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isCurrent) BarkBarkColors.Accent else BarkBarkColors.TextHeading,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" \u2022 ")
+                            if (sub.isNotBlank()) {
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = BarkBarkColors.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        val rgVal = track.replayGain?.trackGainDb
+                        Text(
+                            text = if (rgVal != null) {
+                                val sign = if (rgVal >= 0f) "+" else ""
+                                "$sign${String.format(Locale.US, "%.1f", rgVal)} dB"
+                            } else {
+                                "No RG"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (rgVal != null) BarkBarkColors.TextMuted else BarkBarkColors.Warning,
+                        )
+                    }
+                    HorizontalDivider(color = BarkBarkColors.Border.copy(alpha = 0.5f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsTab(
+    app: MusicPlayerApp,
+    settings: PlayerSettings,
+    syncBusy: Boolean,
+    syncStatus: String?,
+    scanBusy: Boolean,
+    scanStatus: String?,
+    onSyncNow: () -> Unit,
+    onScanDevice: (Boolean) -> Unit,
+    onCancelScan: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val library by app.libraryStore.library.collectAsStateWithLifecycle()
+
+    var serverUrl by remember(settings.serverUrl) { mutableStateOf(settings.serverUrl) }
+    var syncToken by remember(settings.syncToken) { mutableStateOf(settings.syncToken) }
+    var btFilter by remember(settings.bluetoothDeviceFilter) { mutableStateOf(settings.bluetoothDeviceFilter) }
+    var serverMessage by remember { mutableStateOf<String?>(null) }
+
+    val needsBtPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+        PackageManager.PERMISSION_GRANTED
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // 1. PC Sync Server (Tailscale / LAN)
+        SettingsCard("PC Sync Server (Tailscale / LAN)") {
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it },
+                label = { Text("Server URL (e.g. http://100.x.y.z:8765)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = syncToken,
+                onValueChange = { syncToken = it },
+                label = { Text("Sync Token (optional)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        app.settingsStore.update {
+                            it.copy(serverUrl = serverUrl.trim(), syncToken = syncToken.trim())
+                        }
+                        SyncWorker.schedule(context, app.settingsStore.current)
+                        serverMessage = "Saved server settings."
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                ) { Text("Save") }
+
+                OutlinedButton(onClick = {
+                    val u = serverUrl.trim()
+                    val t = syncToken.trim()
+                    serverMessage = "Testing connection\u2026"
+                    scope.launch {
+                        serverMessage = try {
+                            val h = withContext(Dispatchers.IO) { SyncClient().checkHealth(u, t) }
+                            "Connected: ${h.trackCount} tracks, ${h.playlistCount} playlists (${h.rgScannedCount} RG)."
+                        } catch (e: Exception) {
+                            "Failed: ${e.message}"
+                        }
+                    }
+                }) { Text("Test") }
+
+                OutlinedButton(onClick = onSyncNow, enabled = !syncBusy) {
+                    Text("Sync Now")
+                }
+            }
+
+            OutlinedButton(onClick = {
+                val u = serverUrl.trim()
+                val t = syncToken.trim()
+                serverMessage = "Starting PC ReplayGain scan\u2026"
+                scope.launch {
+                    serverMessage = try {
+                        withContext(Dispatchers.IO) { SyncClient().triggerRemoteReplayGainScan(u, t) }
+                    } catch (e: Exception) {
+                        "PC scan failed: ${e.message}"
+                    }
+                }
+            }) { Text("Scan ReplayGain on PC Server") }
+
+            serverMessage?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+            }
+            syncStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+            }
+            if (library.lastSyncEpochMs > 0L) {
+                val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+                Text(
+                    text = "Last sync: ${fmt.format(Date(library.lastSyncEpochMs))}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
+                )
+            }
+
+            SwitchRow(
+                label = "Passive background sync",
+                checked = settings.autoSyncEnabled,
+                onCheckedChange = { on ->
+                    app.settingsStore.update { it.copy(autoSyncEnabled = on) }
+                    SyncWorker.schedule(context, app.settingsStore.current)
+                },
+            )
+            SwitchRow(
+                label = "Sync on Wi-Fi only",
+                checked = settings.wifiOnlySync,
+                onCheckedChange = { on ->
+                    app.settingsStore.update { it.copy(wifiOnlySync = on) }
+                    SyncWorker.schedule(context, app.settingsStore.current)
+                },
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Every:", style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+                listOf(1, 3, 6, 12).forEach { hrs ->
+                    FilterChip(
+                        selected = settings.syncIntervalHours == hrs,
+                        onClick = {
+                            app.settingsStore.update { it.copy(syncIntervalHours = hrs) }
+                            SyncWorker.schedule(context, app.settingsStore.current)
+                        },
+                        label = { Text("${hrs}h") },
+                    )
+                }
+            }
+        }
+
+        // 2. ReplayGain
+        SettingsCard("ReplayGain") {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ReplayGainMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.replayGain.mode == mode,
+                        onClick = {
+                            app.settingsStore.update { it.copy(replayGain = it.replayGain.copy(mode = mode)) }
+                        },
+                        label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                    )
+                }
+            }
+
+            DbSliderRow(
+                label = "Preamp (with RG)",
+                valueDb = settings.replayGain.preampWithRgDb,
+                onChange = { v ->
+                    app.settingsStore.update { it.copy(replayGain = it.replayGain.copy(preampWithRgDb = v)) }
+                },
+            )
+            DbSliderRow(
+                label = "Preamp (without RG)",
+                valueDb = settings.replayGain.preampWithoutRgDb,
+                onChange = { v ->
+                    app.settingsStore.update { it.copy(replayGain = it.replayGain.copy(preampWithoutRgDb = v)) }
+                },
+            )
+            SwitchRow(
+                label = "Prevent clipping (peak limit)",
+                checked = settings.replayGain.preventClipping,
+                onCheckedChange = { on ->
+                    app.settingsStore.update { it.copy(replayGain = it.replayGain.copy(preventClipping = on)) }
+                },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (scanBusy) {
+                    OutlinedButton(onClick = onCancelScan) { Text("Cancel Scan") }
+                } else {
+                    Button(
+                        onClick = { onScanDevice(false) },
+                        colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                    ) { Text("Scan Missing") }
+                    OutlinedButton(onClick = { onScanDevice(true) }) {
+                        Text("Rescan All")
+                    }
+                }
+            }
+            scanStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+            }
+        }
+
+        // 3. Bluetooth Auto-Play
+        SettingsCard("Bluetooth Auto-Play") {
+            SwitchRow(
+                label = "Auto-play when Bluetooth audio connects",
+                checked = settings.bluetoothAutoPlay,
+                onCheckedChange = { on ->
+                    app.settingsStore.update { it.copy(bluetoothAutoPlay = on) }
+                },
+            )
+            if (needsBtPermission) {
+                OutlinedButton(onClick = onRequestBluetoothPermission) {
+                    Text("Grant Bluetooth Permission")
+                }
+            }
+            OutlinedTextField(
+                value = btFilter,
+                onValueChange = {
+                    btFilter = it
+                    app.settingsStore.update { s -> s.copy(bluetoothDeviceFilter = it) }
+                },
+                label = { Text("Device name filter (optional, comma-separated)") },
+                placeholder = { Text("Leave blank for any audio device") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // 4. BarkBark Self-Updater (GitHub Releases + private-repo token UI)
+        SettingsCard("Updates") {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Version v${app.updateManager.currentVersion}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BarkBarkColors.TextPrimary,
+                )
+                OutlinedButton(onClick = { app.updateManager.checkNow() }) {
+                    Text("Check for updates")
+                }
+            }
+            HorizontalDivider(color = BarkBarkColors.Border)
+            GitHubTokenSection(app.updateManager)
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        color = BarkBarkColors.Surface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(14.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = BarkBarkColors.TextHeading,
+                fontWeight = FontWeight.SemiBold,
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = BarkBarkColors.TextPrimary,
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun DbSliderRow(
+    label: String,
+    valueDb: Float,
+    onChange: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextPrimary)
+            val sign = if (valueDb >= 0f) "+" else ""
+            Text(
+                text = "$sign${String.format(Locale.US, "%.1f", valueDb)} dB",
+                style = MaterialTheme.typography.labelMedium,
+                color = BarkBarkColors.Accent,
+            )
+        }
+        Slider(
+            value = valueDb,
+            onValueChange = { onChange((it * 2f).roundToInt() / 2f) },
+            valueRange = -15f..15f,
+            colors = SliderDefaults.colors(
+                thumbColor = BarkBarkColors.Accent,
+                activeTrackColor = BarkBarkColors.Accent,
+                inactiveTrackColor = BarkBarkColors.Border,
+            ),
+        )
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    if (ms <= 0L) return "0:00"
+    val totalSec = ms / 1000L
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(min, sec)
+}

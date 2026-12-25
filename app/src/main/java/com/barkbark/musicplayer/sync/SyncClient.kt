@@ -1,0 +1,344 @@
+package com.barkbark.musicplayer.sync
+
+import com.barkbark.musicplayer.data.LibraryStore
+import com.barkbark.musicplayer.model.Playlist
+import com.barkbark.musicplayer.model.ReplayGainInfo
+import com.barkbark.musicplayer.model.Track
+import com.barkbark.musicplayer.replaygain.ReplayGainTagParser
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.math.abs
+
+/**
+ * Pure-JVM HTTP sync client communicating with the PC BarkBark Music Server (over Tailscale or LAN).
+ * Handles health checks, manifest fetching, atomic differential downloads, orphan cleanup,
+ * embedded ReplayGain tag extraction, and triggering PC-side ReplayGain scanning.
+ */
+class SyncClient(
+    private val connectTimeoutMs: Int = 8_000,
+    private val readTimeoutMs: Int = 30_000,
+) {
+    data class ServerHealth(
+        val serverName: String,
+        val version: String,
+        val trackCount: Int,
+        val playlistCount: Int,
+        val scanningReplayGain: Boolean,
+        val rgScannedCount: Int,
+    )
+
+    data class RemoteTrack(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val relativePath: String,
+        val size: Long,
+        val mtime: Double,
+        val durationMs: Long,
+        val replayGain: ReplayGainInfo?,
+    )
+
+    data class RemoteManifest(
+        val tracks: List<RemoteTrack>,
+        val playlists: List<Playlist>,
+    )
+
+    data class SyncProgress(
+        val completedFiles: Int,
+        val totalToDownload: Int,
+        val currentFileName: String,
+    )
+
+    data class SyncResult(
+        val downloaded: Int,
+        val skippedUpToDate: Int,
+        val deletedOrphans: Int,
+        val totalTracks: Int,
+        val totalPlaylists: Int,
+    )
+
+    class SyncException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+    fun normalizeBaseUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) throw SyncException("Server URL is empty.")
+        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "http://$trimmed"
+        }
+    }
+
+    fun checkHealth(serverUrl: String, token: String): ServerHealth {
+        val base = normalizeBaseUrl(serverUrl)
+        val body = getJson("$base/api/health", token)
+        return ServerHealth(
+            serverName = body.optString("server", "BarkBark Music Server"),
+            version = body.optString("version", "1.0"),
+            trackCount = body.optInt("track_count", 0),
+            playlistCount = body.optInt("playlist_count", 0),
+            scanningReplayGain = body.optBoolean("scanning_replaygain", false),
+            rgScannedCount = body.optInt("rg_scanned_count", 0),
+        )
+    }
+
+    fun fetchManifest(serverUrl: String, token: String): RemoteManifest {
+        val base = normalizeBaseUrl(serverUrl)
+        val obj = getJson("$base/api/manifest", token)
+        val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
+        val tracks = ArrayList<RemoteTrack>(tracksArr.length())
+        for (i in 0 until tracksArr.length()) {
+            val t = tracksArr.getJSONObject(i)
+            tracks.add(
+                RemoteTrack(
+                    id = t.getString("id"),
+                    title = t.optString("title", ""),
+                    artist = t.optString("artist", ""),
+                    album = t.optString("album", ""),
+                    relativePath = t.optString("relative_path", ""),
+                    size = t.optLong("size", 0L),
+                    mtime = t.optDouble("mtime", 0.0),
+                    durationMs = t.optLong("duration_ms", 0L),
+                    replayGain = ReplayGainInfo.fromJson(t.optJSONObject("replaygain")),
+                ),
+            )
+        }
+        val plArr = obj.optJSONArray("playlists") ?: JSONArray()
+        val playlists = ArrayList<Playlist>(plArr.length())
+        for (i in 0 until plArr.length()) {
+            playlists.add(Playlist.fromJson(plArr.getJSONObject(i)))
+        }
+        return RemoteManifest(tracks, playlists)
+    }
+
+    fun triggerRemoteReplayGainScan(serverUrl: String, token: String): String {
+        val base = normalizeBaseUrl(serverUrl)
+        val conn = open("$base/api/scan-replaygain", "POST", token)
+        return try {
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(0)
+            val code = conn.responseCode
+            val text = readStream(conn, code)
+            if (code !in 200..299) {
+                throw SyncException(errorMessage(code, text))
+            }
+            JSONObject(text).optString("status", "Scan started")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Performs a full differential sync against the PC server:
+     * - Downloads only tracks missing locally or with changed size/mtime
+     * - Parses embedded ReplayGain tags as fallback when the server manifest doesn't carry them
+     * - Removes local audio files that were deleted from the PC server
+     */
+    fun syncNow(
+        serverUrl: String,
+        token: String,
+        libraryStore: LibraryStore,
+        cancelled: () -> Boolean = { false },
+        onProgress: (SyncProgress) -> Unit = {},
+    ): SyncResult {
+        val base = normalizeBaseUrl(serverUrl)
+        val manifest = fetchManifest(base, token)
+        val existingById = libraryStore.current.trackById
+        val localOverrides = libraryStore.getReplayGainOverrides()
+
+        val musicDir = libraryStore.musicDir
+        musicDir.mkdirs()
+
+        // Determine which tracks need downloading
+        val toDownload = ArrayList<Pair<RemoteTrack, File>>()
+        val localTracks = ArrayList<Track>(manifest.tracks.size)
+        val expectedFiles = HashSet<String>(manifest.tracks.size)
+
+        for (rt in manifest.tracks) {
+            val safeFileName = safeLocalFileName(rt.id, rt.relativePath)
+            val destFile = File(musicDir, safeFileName)
+            expectedFiles.add(destFile.name)
+
+            val prev = existingById[rt.id]
+            val upToDate = destFile.isFile &&
+                destFile.length() == rt.size &&
+                (prev == null || abs(prev.mtime - rt.mtime) < 1.0)
+
+            if (!upToDate) {
+                toDownload.add(rt to destFile)
+            }
+        }
+
+        var downloadedCount = 0
+        for ((idx, pair) in toDownload.withIndex()) {
+            if (cancelled()) throw SyncException("Sync cancelled.")
+            val (rt, destFile) = pair
+            onProgress(SyncProgress(idx, toDownload.size, rt.title.ifBlank { rt.relativePath }))
+            downloadTrack("$base/api/file/${rt.id}", token, destFile, cancelled)
+            downloadedCount++
+        }
+        onProgress(SyncProgress(toDownload.size, toDownload.size, ""))
+
+        // Build final track list with merged ReplayGain metadata
+        for (rt in manifest.tracks) {
+            val destFile = File(musicDir, safeLocalFileName(rt.id, rt.relativePath))
+            if (!destFile.isFile) continue
+            val localTagRg = if (rt.replayGain?.hasAnyGain() != true) {
+                ReplayGainTagParser.parseFile(destFile)
+            } else {
+                null
+            }
+            val mergedRg = rt.replayGain
+                ?.mergeWith(localTagRg)
+                ?.mergeWith(localOverrides[rt.id])
+                ?: localTagRg?.mergeWith(localOverrides[rt.id])
+                ?: localOverrides[rt.id]
+
+            localTracks.add(
+                Track(
+                    id = rt.id,
+                    title = rt.title.ifBlank {
+                        rt.relativePath.substringAfterLast('/').substringBeforeLast('.')
+                    },
+                    artist = rt.artist,
+                    album = rt.album,
+                    relativePath = rt.relativePath,
+                    localPath = destFile.absolutePath,
+                    size = destFile.length(),
+                    mtime = rt.mtime,
+                    durationMs = rt.durationMs,
+                    replayGain = mergedRg,
+                ),
+            )
+        }
+
+        // Remove orphaned files no longer in server manifest
+        var deletedOrphans = 0
+        musicDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name !in expectedFiles && !file.name.endsWith(".tmp")) {
+                if (file.delete()) deletedOrphans++
+            }
+        }
+
+        val validIds = localTracks.mapTo(HashSet(localTracks.size)) { it.id }
+        val filteredPlaylists = manifest.playlists.map { pl ->
+            pl.copy(trackIds = pl.trackIds.filter { it in validIds })
+        }
+
+        libraryStore.saveLibrary(localTracks, filteredPlaylists, System.currentTimeMillis())
+
+        return SyncResult(
+            downloaded = downloadedCount,
+            skippedUpToDate = manifest.tracks.size - toDownload.size,
+            deletedOrphans = deletedOrphans,
+            totalTracks = localTracks.size,
+            totalPlaylists = filteredPlaylists.size,
+        )
+    }
+
+    private fun downloadTrack(
+        url: String,
+        token: String,
+        destFile: File,
+        cancelled: () -> Boolean,
+    ) {
+        destFile.parentFile?.mkdirs()
+        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        val conn = open(url, "GET", token)
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw SyncException(errorMessage(code, readStream(conn, code)))
+            }
+            conn.inputStream.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        if (cancelled()) {
+                            tmpFile.delete()
+                            throw SyncException("Sync cancelled.")
+                        }
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            }
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (e: Exception) {
+            tmpFile.delete()
+            if (e is SyncException) throw e
+            throw SyncException("Download failed: ${e.message}", e)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun getJson(url: String, token: String): JSONObject {
+        val conn = open(url, "GET", token)
+        return try {
+            val code = conn.responseCode
+            val text = readStream(conn, code)
+            if (code !in 200..299) {
+                throw SyncException(errorMessage(code, text))
+            }
+            JSONObject(text)
+        } catch (e: SyncException) {
+            throw e
+        } catch (e: Exception) {
+            throw SyncException("Could not reach PC server: ${e.message}", e)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun open(url: String, method: String, token: String): HttpURLConnection {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("User-Agent", "BarkBarkMusicPlayer/Android")
+            if (token.isNotBlank()) {
+                setRequestProperty("X-Sync-Token", token.trim())
+                setRequestProperty("Authorization", "Bearer ${token.trim()}")
+            }
+        }
+        return conn
+    }
+
+    private fun readStream(conn: HttpURLConnection, code: Int): String {
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        return stream?.bufferedReader()?.use { it.readText() } ?: ""
+    }
+
+    private fun errorMessage(code: Int, body: String): String = when (code) {
+        401, 403 -> "Authentication failed (HTTP $code). Check your Sync Token."
+        404 -> "Endpoint not found (HTTP 404). Check your Server URL."
+        else -> "Server returned HTTP $code${if (body.isNotBlank()) ": ${body.take(120)}" else ""}"
+    }
+
+    companion object {
+        fun safeLocalFileName(trackId: String, relativePath: String): String {
+            val ext = relativePath.substringAfterLast('.', "audio")
+                .lowercase()
+                .filter { it.isLetterOrDigit() }
+                .take(8)
+                .ifBlank { "audio" }
+            val safeId = trackId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(32)
+            return "$safeId.$ext"
+        }
+    }
+}

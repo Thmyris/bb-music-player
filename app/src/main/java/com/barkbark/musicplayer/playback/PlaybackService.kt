@@ -1,0 +1,299 @@
+package com.barkbark.musicplayer.playback
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import com.barkbark.musicplayer.MainActivity
+import com.barkbark.musicplayer.MusicPlayerApp
+import com.barkbark.musicplayer.R
+import com.barkbark.musicplayer.model.LibrarySnapshot
+import com.barkbark.musicplayer.replaygain.ReplayGainAudioProcessor
+import com.barkbark.musicplayer.replaygain.ReplayGainCalculator
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * Background playback service powering:
+ * - ExoPlayer with real-time [ReplayGainAudioProcessor] and independent in-app volume slider
+ * - Android MediaStyle notification + lockscreen controls
+ * - Android Auto browse & playback via [MediaLibrarySession]
+ * - Bluetooth auto-play trigger via [ACTION_AUTOPLAY_BLUETOOTH]
+ */
+@OptIn(UnstableApi::class)
+class PlaybackService : MediaLibraryService() {
+
+    private lateinit var app: MusicPlayerApp
+    private lateinit var player: ExoPlayer
+    private lateinit var replayGainProcessor: ReplayGainAudioProcessor
+    private var mediaLibrarySession: MediaLibrarySession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun onCreate() {
+        super.onCreate()
+        app = application as MusicPlayerApp
+        replayGainProcessor = ReplayGainAudioProcessor()
+
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(replayGainProcessor))
+                .build()
+        }
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        player = ExoPlayer.Builder(this, renderersFactory)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+
+        // Restore saved playback preferences
+        val settings = app.settingsStore.current
+        player.volume = ReplayGainCalculator.perceptualVolume(settings.appVolume)
+        player.shuffleModeEnabled = app.settingsStore.shuffleEnabled
+        player.repeatMode = app.settingsStore.repeatMode
+
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                mediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let {
+                    app.settingsStore.lastTrackId = it
+                }
+                applyReplayGainForCurrentTrack()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                app.settingsStore.shuffleEnabled = shuffleModeEnabled
+                applyReplayGainForCurrentTrack()
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                app.settingsStore.repeatMode = repeatMode
+            }
+        })
+
+        // Configure standard Android MediaStyle notification with custom icon & tap-to-open
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(CHANNEL_ID)
+            .setChannelName(R.string.app_name)
+            .build()
+            .apply {
+                setSmallIcon(R.drawable.ic_notification)
+            }
+        setMediaNotificationProvider(notificationProvider)
+
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        mediaLibrarySession = MediaLibrarySession.Builder(this, player, LibraryCallback())
+            .setSessionActivity(openAppIntent)
+            .build()
+
+        // Reactively apply settings changes (volume slider + ReplayGain settings)
+        serviceScope.launch {
+            app.settingsStore.settings.collect { next ->
+                player.volume = ReplayGainCalculator.perceptualVolume(next.appVolume)
+                applyReplayGainForCurrentTrack()
+            }
+        }
+
+        // Reactively notify Android Auto & update RG whenever library syncs or scans finish
+        serviceScope.launch {
+            app.libraryStore.library.collect {
+                applyReplayGainForCurrentTrack()
+                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.ROOT_ID, 2, null)
+                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.NODE_ALL_TRACKS, it.tracks.size, null)
+                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.NODE_PLAYLISTS, it.playlists.size, null)
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACTION_AUTOPLAY_BLUETOOTH) {
+            handleBluetoothAutoPlay()
+        }
+        return result
+    }
+
+    private fun handleBluetoothAutoPlay() {
+        val snapshot = app.libraryStore.current
+        if (snapshot.tracks.isEmpty()) return
+
+        if (player.mediaItemCount == 0) {
+            val playlistId = app.settingsStore.lastPlaylistId ?: LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID
+            val tracks = snapshot.tracksForPlaylist(playlistId).ifEmpty { snapshot.tracks }
+            val items = tracks.map { MediaTreeBuilder.trackToMediaItem(it) }
+            val lastId = app.settingsStore.lastTrackId
+            val startIndex = tracks.indexOfFirst { it.id == lastId }.coerceAtLeast(0)
+            player.setMediaItems(items, startIndex, 0L)
+            player.prepare()
+        }
+        applyReplayGainForCurrentTrack()
+        player.play()
+    }
+
+    private fun applyReplayGainForCurrentTrack() {
+        val trackId = player.currentMediaItem?.mediaId
+        val track = trackId?.let { app.libraryStore.current.trackById[it] }
+        val rgSettings = app.settingsStore.current.replayGain
+        val applied = ReplayGainCalculator.compute(
+            info = track?.replayGain,
+            settings = rgSettings,
+            shuffleEnabled = player.shuffleModeEnabled,
+        )
+        replayGainProcessor.setLinearMultiplier(applied.linearMultiplier)
+        app.updateLiveReplayGain(applied)
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
+        mediaLibrarySession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        mediaLibrarySession?.run {
+            player.release()
+            release()
+            mediaLibrarySession = null
+        }
+        super.onDestroy()
+    }
+
+    private inner class LibraryCallback : MediaLibrarySession.Callback {
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(LibraryResult.ofItem(MediaTreeBuilder.rootItem(), params))
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val all = MediaTreeBuilder.getChildren(parentId, app.libraryStore.current)
+            val from = (page * pageSize).coerceAtMost(all.size)
+            val to = ((page + 1) * pageSize).coerceAtMost(all.size)
+            val slice = if (pageSize <= 0) all else all.subList(from, to)
+            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(slice), params))
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val item = MediaTreeBuilder.getItem(mediaId, app.libraryStore.current)
+            return if (item != null) {
+                Futures.immediateFuture(LibraryResult.ofItem(item, null))
+            } else {
+                Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+            }
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+        ): ListenableFuture<MutableList<MediaItem>> {
+            val snap = app.libraryStore.current
+            val resolved = mediaItems.map { item ->
+                if (item.localConfiguration != null) {
+                    item
+                } else {
+                    snap.trackById[item.mediaId]?.let { MediaTreeBuilder.trackToMediaItem(it) } ?: item
+                }
+            }.toMutableList()
+            return Futures.immediateFuture(resolved)
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val snap = app.libraryStore.current
+            // When Android Auto taps a single track from browse tree, expand to full queue so Next/Prev work.
+            if (mediaItems.size == 1 && mediaItems[0].localConfiguration == null) {
+                val tappedId = mediaItems[0].mediaId
+                val matchingPlaylist = snap.playlists.firstOrNull { tappedId in it.trackIds }
+                val queueTracks = if (matchingPlaylist != null) {
+                    app.settingsStore.lastPlaylistId = matchingPlaylist.id
+                    snap.tracksForPlaylist(matchingPlaylist.id)
+                } else {
+                    app.settingsStore.lastPlaylistId = LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID
+                    snap.tracks
+                }
+                val idx = queueTracks.indexOfFirst { it.id == tappedId }
+                if (idx >= 0) {
+                    val items = queueTracks.map { MediaTreeBuilder.trackToMediaItem(it) }
+                    return Futures.immediateFuture(
+                        MediaSession.MediaItemsWithStartPosition(items, idx, startPositionMs),
+                    )
+                }
+            }
+            val resolved = mediaItems.map { item ->
+                if (item.localConfiguration != null) {
+                    item
+                } else {
+                    snap.trackById[item.mediaId]?.let { MediaTreeBuilder.trackToMediaItem(it) } ?: item
+                }
+            }
+            return Futures.immediateFuture(
+                MediaSession.MediaItemsWithStartPosition(resolved, startIndex.coerceAtLeast(0), startPositionMs),
+            )
+        }
+    }
+
+    companion object {
+        const val CHANNEL_ID = "bb_music_playback"
+        const val ACTION_AUTOPLAY_BLUETOOTH = "com.barkbark.musicplayer.ACTION_AUTOPLAY_BLUETOOTH"
+    }
+}
