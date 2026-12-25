@@ -173,6 +173,24 @@ class TestPcSyncServer(unittest.TestCase):
             partial = resp.read()
         self.assertEqual(partial, full[:44])
 
+        # 5. Remote delete endpoint moves track via recycler and drops it from manifest
+        recycled = []
+
+        def fake_recycler(abs_path: str):
+            recycled.append(abs_path)
+            os.unlink(abs_path)
+            return True, "Sent to Recycle Bin"
+
+        orig_delete = self.library.delete_track
+        self.library.delete_track = lambda track_id: orig_delete(track_id, recycler=fake_recycler)
+        with self._request(f"/api/delete/{tid}", method="POST", token=self.token) as resp:
+            del_res = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(del_res["ok"])
+        self.assertEqual(len(recycled), 1)
+        with self._request("/api/manifest", token=self.token) as resp:
+            after_del = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(len(after_del["tracks"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

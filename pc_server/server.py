@@ -19,7 +19,7 @@ import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from library import MusicLibrary  # noqa: E402
@@ -133,6 +133,15 @@ def make_handler(library: MusicLibrary, token: str):
                 mode = (qs.get("mode", ["track"])[0] or "track").strip().lower()
                 status_msg = library.start_background_scan(album_gain=(mode == "album"))
                 self._send_json(HTTPStatus.OK, {"status": status_msg})
+                return
+
+            if path.startswith("/api/delete/"):
+                track_id = unquote(path[len("/api/delete/") :]).strip("/")
+                res, status_code, err = library.delete_track(track_id)
+                if res is None:
+                    self._send_json(status_code, {"ok": False, "error": err})
+                else:
+                    self._send_json(HTTPStatus.OK, res)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})

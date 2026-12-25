@@ -8,7 +8,7 @@ A lightweight, focused BarkBark Suite Android music player with passive Tailscal
 
 ## Features
 
-- **Core playback & starred playlists:** Play/Pause, Next, Previous, Seek bar, Shuffle, Repeat (Off / All / One), **★ Starred** filter, and YouTube-style quick-star playlists (tap star to add to latest used playlist / **Favorites**, hold star to pick, create, or rename playlists).
+- **Core playback & starred playlists:** Play/Pause, Next, Previous, Seek bar, Shuffle, Repeat (Off / All / One), **★ Starred** filter, YouTube-style quick-star playlists (tap star to add to latest used playlist / **Favorites**, hold star to pick, create, or rename playlists), and a 2-second-cooldown **Yes / No** delete button on **Player** to remove the playing track from your PC music folder via BarkBark Jarvis (Recycle Bin).
 - **Independent in-app volume slider:** Adjust playback volume inside the app independently from Android's system media volume.
 - **ReplayGain 2.0 (EBU R128 @ -18 LUFS):**
   - Real-time ExoPlayer PCM `AudioProcessor` with `Off`, `Track`, `Album`, and `Auto` (Album sequentially / Track on shuffle) modes, separate preamps for tagged vs. untagged tracks, and peak clipping prevention.

@@ -189,6 +189,40 @@ class LibraryStore(
         }
     }
 
+    /** Removes [trackId] from the local library index, playlists, user playlists, and RG overrides. */
+    fun removeTrack(trackId: String): Track? {
+        synchronized(lock) {
+            val cur = _library.value
+            val target = cur.trackById[trackId] ?: return null
+            val remainingTracks = cur.tracks.filterNot { it.id == trackId }
+            val remainingPlaylists = cur.playlists.map { pl ->
+                pl.copy(trackIds = pl.trackIds.filterNot { it == trackId })
+            }
+            val userPlaylists = loadUserPlaylistsLocked().map { pl ->
+                pl.copy(trackIds = pl.trackIds.filterNot { it == trackId })
+            }
+            val arr = JSONArray().apply {
+                userPlaylists.forEach { put(it.copy(isUserPlaylist = true).toJson()) }
+            }
+            writeAtomically(userPlaylistsFile, arr.toString(2))
+
+            val overrides = loadRgOverridesLocked().toMutableMap()
+            if (overrides.remove(trackId) != null) {
+                writeRgOverridesLocked(overrides)
+            }
+
+            val snap = LibrarySnapshot(
+                tracks = remainingTracks,
+                playlists = remainingPlaylists,
+                userPlaylists = userPlaylists,
+                lastSyncEpochMs = cur.lastSyncEpochMs,
+            )
+            writeLibraryLocked(snap)
+            _library.value = snap
+            return target
+        }
+    }
+
     fun saveReplayGainOverrides(scanned: Map<String, ReplayGainInfo>) {
         if (scanned.isEmpty()) return
         synchronized(lock) {

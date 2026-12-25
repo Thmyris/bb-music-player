@@ -243,6 +243,94 @@ class MusicLibrary:
         with self._lock:
             return self._tracks_by_id.get(track_id)
 
+    @staticmethod
+    def _send_to_recycle_bin(abs_path: str) -> Tuple[bool, str]:
+        norm = os.path.normpath(os.path.abspath(abs_path))
+        if not os.path.isfile(norm):
+            return False, "Track file does not exist on PC."
+        if os.name != "nt":
+            return False, "Recycle Bin deletion is only supported on Windows."
+        if len(norm) >= 260:
+            return False, "Track path is 260+ characters (refused permanent delete)."
+        import ctypes
+        from ctypes import wintypes
+
+        _64 = ctypes.sizeof(ctypes.c_void_p) == 8
+
+        class _SHFILEOPSTRUCTW(ctypes.Structure):
+            _pack_ = 8 if _64 else 1
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", wintypes.UINT),
+                ("pFrom", wintypes.LPCWSTR),
+                ("pTo", wintypes.LPCWSTR),
+                ("fFlags", wintypes.WORD),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", ctypes.c_void_p),
+                ("lpszProgressTitle", wintypes.LPCWSTR),
+            ]
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.SHFileOperationW.argtypes = [ctypes.POINTER(_SHFILEOPSTRUCTW)]
+        shell32.SHFileOperationW.restype = ctypes.c_int
+        p_buf = ctypes.create_unicode_buffer(norm + "\0")
+        op = _SHFILEOPSTRUCTW()
+        op.wFunc = 0x0003
+        op.pFrom = ctypes.cast(p_buf, wintypes.LPCWSTR)
+        op.fFlags = 0x0040 | 0x0010 | 0x0200 | 0x0004 | 0x0400 | 0x4000
+        code = shell32.SHFileOperationW(ctypes.byref(op))
+        if op.fAnyOperationsAborted or code != 0 or os.path.lexists(norm):
+            return False, f"Recycle Bin move failed (code 0x{code:X})."
+        return True, "Sent to Recycle Bin"
+
+    def delete_track(self, track_id: str, recycler=None) -> Tuple[Optional[dict], int, str]:
+        clean_id = (track_id or "").strip()
+        if not clean_id:
+            return None, 400, "Missing track ID."
+        with self._lock:
+            track = self._tracks_by_id.get(clean_id)
+        if track is None:
+            self.refresh()
+            with self._lock:
+                track = self._tracks_by_id.get(clean_id)
+        if track is None:
+            return None, 404, "Track not found in PC music library."
+        root_real = os.path.realpath(self.music_dir)
+        target_real = os.path.realpath(track.abs_path)
+        try:
+            if os.path.commonpath([root_real, target_real]) != root_real or not os.path.isfile(target_real):
+                return None, 404, "Track file not found inside music folder."
+        except ValueError:
+            return None, 400, "Invalid track path."
+
+        do_recycle = self._send_to_recycle_bin if recycler is None else recycler
+        ok, detail = do_recycle(target_real)
+        if not ok:
+            return None, 500, detail
+
+        with self._lock:
+            self._tracks = [t for t in self._tracks if t.id != clean_id]
+            self._tracks_by_id.pop(clean_id, None)
+            self._playlists = [
+                IndexedPlaylist(
+                    id=pl.id,
+                    name=pl.name,
+                    track_ids=[tid for tid in pl.track_ids if tid != clean_id],
+                )
+                for pl in self._playlists
+            ]
+        return (
+            {
+                "ok": True,
+                "deleted_id": clean_id,
+                "title": track.title,
+                "relative_path": track.relative_path,
+                "status": f"Deleted '{track.title}' from PC music folder ({detail}).",
+            },
+            200,
+            "",
+        )
+
     def health(self) -> dict:
         with self._lock:
             rg_count = sum(1 for t in self._tracks if t.replaygain and t.replaygain.has_any_gain())

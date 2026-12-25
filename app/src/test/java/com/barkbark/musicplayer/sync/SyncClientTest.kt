@@ -204,6 +204,7 @@ class SyncClientTest {
         val jarvis = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val audioBytes = "JARVIS-HOSTED-AUDIO-BYTES".toByteArray()
         var scanTriggered = false
+        var deletedId: String? = null
         jarvis.createContext("/v1/music/health") { ex ->
             val body = JSONObject().apply {
                 put("ok", true)
@@ -272,6 +273,18 @@ class SyncClientTest {
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
         }
+        jarvis.createContext("/v1/music/delete/") { ex ->
+            val id = ex.requestURI.path.removePrefix("/v1/music/delete/")
+            deletedId = id
+            val body = JSONObject()
+                .put("ok", true)
+                .put("deleted_id", id)
+                .put("status", "Deleted 'Jarvis Song' from PC pt2 (Sent to Recycle Bin).")
+                .toString()
+                .toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
         jarvis.start()
         try {
             val jarvisUrl = "http://127.0.0.1:${jarvis.address.port}"
@@ -291,6 +304,16 @@ class SyncClientTest {
             val scanMsg = client.triggerRemoteReplayGainScan(jarvisUrl, "")
             assertTrue(scanTriggered)
             assertEquals("ReplayGain scan started", scanMsg)
+
+            store.toggleQuickStar("j1", null)
+            assertTrue(store.current.isTrackStarred("j1"))
+            val delMsg = client.deleteRemoteTrack(jarvisUrl, "", "j1")
+            assertEquals("j1", deletedId)
+            assertTrue(delMsg.contains("Recycle Bin"))
+            val removed = store.removeTrack("j1")
+            assertNotNull(removed)
+            assertEquals(0, store.current.tracks.size)
+            assertFalse(store.current.isTrackStarred("j1"))
         } finally {
             jarvis.stop(0)
         }

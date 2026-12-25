@@ -98,6 +98,7 @@ import com.barkbark.update.UpdateDialogs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -153,6 +154,51 @@ fun BarkBarkMusicRoot(
     var folderBusy by remember { mutableStateOf(false) }
     var folderStatus by remember { mutableStateOf<String?>(null) }
     var folderFraction by remember { mutableFloatStateOf(-1f) }
+
+    var pendingDeleteTrackId by remember { mutableStateOf<String?>(null) }
+    var deleteBusy by remember { mutableStateOf(false) }
+    var deleteStatus by remember { mutableStateOf<String?>(null) }
+
+    fun confirmDeleteTrackOnJarvis(track: Track) {
+        if (deleteBusy || syncBusy || folderBusy) return
+        val cfg = app.settingsStore.current
+        if (cfg.serverUrl.isBlank()) {
+            val msg = "Set your BarkBark Jarvis Tailscale address in Settings first."
+            deleteStatus = msg
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            pendingDeleteTrackId = null
+            return
+        }
+        deleteBusy = true
+        deleteStatus = "Asking Jarvis to delete '${track.title}' from PC music folder\u2026"
+        scope.launch {
+            try {
+                val remoteMsg = app.storageMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        val msg = SyncClient().deleteRemoteTrack(
+                            serverUrl = cfg.serverUrl,
+                            token = cfg.syncToken,
+                            trackId = track.id,
+                        )
+                        // Also remove local synced copy & index so the phone matches immediately
+                        val removed = app.libraryStore.removeTrack(track.id) ?: track
+                        runCatching { app.currentMusicStorage().delete(removed.localPath) }
+                        msg
+                    }
+                }
+                controller.removeTrackFromQueue(track.id)
+                pendingDeleteTrackId = null
+                deleteStatus = remoteMsg
+                Toast.makeText(context, remoteMsg, Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                val err = "Jarvis delete failed: ${e.message}"
+                deleteStatus = err
+                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            } finally {
+                deleteBusy = false
+            }
+        }
+    }
 
     fun handleQuickStarTap(trackId: String) {
         val preferredId = app.settingsStore.current.lastStarPlaylistId
@@ -424,6 +470,18 @@ fun BarkBarkMusicRoot(
         )
     }
 
+    val targetDeleteTrack = pendingDeleteTrackId?.let { library.trackById[it] }
+    if (targetDeleteTrack != null) {
+        JarvisDeleteConfirmDialog(
+            track = targetDeleteTrack,
+            busy = deleteBusy,
+            onConfirmYes = { confirmDeleteTrackOnJarvis(targetDeleteTrack) },
+            onDismissNo = {
+                if (!deleteBusy) pendingDeleteTrackId = null
+            },
+        )
+    }
+
     Scaffold(
         containerColor = BarkBarkColors.Background,
         topBar = {
@@ -486,11 +544,18 @@ fun BarkBarkMusicRoot(
                     liveRg = liveRg,
                     trackCount = library.tracks.size,
                     isCurrentStarred = playback.currentTrackId?.let { library.isTrackStarred(it) } == true,
+                    deleteStatus = deleteStatus,
                     onTapStar = {
                         playback.currentTrackId?.let { handleQuickStarTap(it) }
                     },
                     onLongPressStar = {
                         playback.currentTrackId?.let { pickerTrackId = it }
+                    },
+                    onRequestDeleteFromJarvis = {
+                        playback.currentTrackId?.let {
+                            deleteStatus = null
+                            pendingDeleteTrackId = it
+                        }
                     },
                     onTogglePlayPause = controller::togglePlayPause,
                     onSkipNext = controller::skipNext,
@@ -700,6 +765,76 @@ private fun StarPlaylistPickerDialog(
 }
 
 @Composable
+private fun JarvisDeleteConfirmDialog(
+    track: Track,
+    busy: Boolean,
+    onConfirmYes: () -> Unit,
+    onDismissNo: () -> Unit,
+) {
+    var remainingTenths by remember(track.id) { mutableIntStateOf(20) }
+    LaunchedEffect(track.id) {
+        remainingTenths = 20
+        while (remainingTenths > 0) {
+            delay(100L)
+            remainingTenths--
+        }
+    }
+    val cooldownReady = remainingTenths <= 0
+    val displayTitle = track.title.ifBlank { track.relativePath.substringAfterLast('/') }
+    val secondsCeil = (remainingTenths + 9) / 10
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismissNo() },
+        containerColor = BarkBarkColors.Surface,
+        titleContentColor = BarkBarkColors.TextHeading,
+        textContentColor = BarkBarkColors.TextPrimary,
+        title = {
+            Text("Delete from PC (pt2)?", fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = BarkBarkColors.TextHeading,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "Asks BarkBark Jarvis to remove this track from your PC music folder (Recycle Bin) and phone, and marks it for removal from the online YouTube playlist.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
+                )
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismissNo,
+                enabled = !busy,
+            ) {
+                Text("No")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmYes,
+                enabled = cooldownReady && !busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BarkBarkColors.Error,
+                    contentColor = Color.White,
+                ),
+            ) {
+                val label = when {
+                    busy -> "Deleting\u2026"
+                    !cooldownReady -> "Yes (${secondsCeil}s)"
+                    else -> "Yes"
+                }
+                Text(label)
+            }
+        },
+    )
+}
+
+@Composable
 private fun PlaylistNameDialog(
     title: String,
     initialName: String,
@@ -754,8 +889,10 @@ private fun PlayerTab(
     liveRg: ReplayGainCalculator.AppliedGain,
     trackCount: Int,
     isCurrentStarred: Boolean,
+    deleteStatus: String?,
     onTapStar: () -> Unit,
     onLongPressStar: () -> Unit,
+    onRequestDeleteFromJarvis: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -793,13 +930,29 @@ private fun PlayerTab(
             )
         }
 
-        // Track info + Star button (tap = add to latest playlist/Favorites, hold = choose/rename playlist)
+        // Track info + Jarvis Delete button (left) & Star button (right)
+        val hasCurrentTrack = !playback.currentTrackId.isNullOrBlank()
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Spacer(Modifier.width(40.dp))
+            IconButton(
+                onClick = onRequestDeleteFromJarvis,
+                enabled = hasCurrentTrack,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = AppIcons.Delete,
+                    contentDescription = "Delete track from PC pt2",
+                    tint = if (hasCurrentTrack) {
+                        BarkBarkColors.Error.copy(alpha = 0.85f)
+                    } else {
+                        BarkBarkColors.TextMuted.copy(alpha = 0.35f)
+                    },
+                    modifier = Modifier.size(22.dp),
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -830,9 +983,18 @@ private fun PlayerTab(
             }
             StarButton(
                 starred = isCurrentStarred,
-                enabled = !playback.currentTrackId.isNullOrBlank(),
+                enabled = hasCurrentTrack,
                 onTap = onTapStar,
                 onLongPress = onLongPressStar,
+            )
+        }
+        if (!deleteStatus.isNullOrBlank()) {
+            Text(
+                text = deleteStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = BarkBarkColors.TextMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 

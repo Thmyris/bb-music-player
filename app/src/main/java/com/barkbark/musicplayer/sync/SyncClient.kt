@@ -153,6 +153,36 @@ class SyncClient(
             .getOrDefault("Scan started")
     }
 
+    fun deleteRemoteTrack(serverUrl: String, token: String, trackId: String): String {
+        val base = normalizeBaseUrl(serverUrl)
+        val encodedId = URLEncoder.encode(trackId, "UTF-8").replace("+", "%20")
+        val first = postJsonRaw("$base${ApiMode.JARVIS.prefix}/delete/$encodedId", token)
+        val fallbackToLegacy = first.first == 404 && (
+            extractServerError(first.second).let { err ->
+                err == null || err.equals("Not found", ignoreCase = true) ||
+                    err.contains("No such endpoint", ignoreCase = true)
+            }
+            )
+        val result = if (fallbackToLegacy) {
+            postJsonRaw("$base${ApiMode.LEGACY.prefix}/delete/$encodedId", token)
+        } else {
+            first
+        }
+        val (code, text) = result
+        if (code !in 200..299) {
+            val serverErr = extractServerError(text)
+            if (code == 404 && serverErr != null &&
+                (serverErr.contains("No such endpoint", ignoreCase = true) || serverErr.equals("Not found", ignoreCase = true))
+            ) {
+                throw SyncException("Restart BarkBark Jarvis on your PC to enable remote pt2 deletion.")
+            }
+            throw SyncException(errorMessage(code, text, token))
+        }
+        return runCatching {
+            JSONObject(text).optString("status").takeIf { it.isNotBlank() } ?: "Deleted from PC pt2 folder"
+        }.getOrDefault("Deleted from PC pt2 folder")
+    }
+
     /**
      * Performs a full differential sync against BarkBark Jarvis or the standalone PC server:
      * - Downloads only tracks missing locally or with changed size/mtime
@@ -377,6 +407,7 @@ class SyncClient(
         return try {
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(0)
+            conn.outputStream.close()
             val code = conn.responseCode
             code to readStream(conn, code)
         } catch (e: SyncException) {

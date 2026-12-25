@@ -227,6 +227,17 @@ class PlayerControllerHolder(private val context: Context) {
         }
     }
 
+    /** Removes a deleted track from the active ExoPlayer queue (advancing to the next track or stopping cleanly). */
+    fun removeTrackFromQueue(trackId: String) {
+        val ctrl = controller?.takeIf { it.isConnected } ?: return
+        for (i in (ctrl.mediaItemCount - 1) downTo 0) {
+            if (ctrl.getMediaItemAt(i).mediaId == trackId) {
+                ctrl.removeMediaItem(i)
+            }
+        }
+        refreshState(ctrl)
+    }
+
     /** Pauses playback and snapshots current track/position before a music folder move or switch. */
     fun pauseForFolderChange(): PlaybackResumeSnapshot {
         val ctrl = controller?.takeIf { it.isConnected }

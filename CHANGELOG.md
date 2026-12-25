@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.14)
+
+- **Delete track from PC (`pt2`) with 2s-cooldown Yes/No guard:** added a delete button next to the playing track on **Player** that opens a **Yes / No** confirmation dialog with a 2-second safety cooldown on **Yes**, asks BarkBark Jarvis (`/v1/music/delete/<id>`) to move the track out of your PC `pt2` folder into the Recycle Bin (so `pt2 updater` automatically prunes it from the online YouTube playlist too), removes the local phone copy, and advances playback cleanly.
+
 ## v0.14 (2026-12-25)
 
 - **Star tracks & YouTube-style playlists:** tap the star next to any track (in **Library** or on **Player**) to save it to your latest used playlist (**Favorites** by default), or hold the star to pick a different playlist, create a new one, or rename **Favorites** into custom playlists. Filter by **★ Starred** or any custom playlist in **Library** and Android Auto.
