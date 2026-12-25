@@ -16,6 +16,7 @@ object MediaTreeBuilder {
 
     const val ROOT_ID = "bb_root"
     const val NODE_ALL_TRACKS = "bb_all_tracks"
+    const val NODE_STARRED_TRACKS = "bb_starred_tracks"
     const val NODE_PLAYLISTS = "bb_playlists"
     const val PLAYLIST_PREFIX = "bb_pl:"
 
@@ -33,13 +34,20 @@ object MediaTreeBuilder {
                 mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             ),
             browsableItem(
+                id = NODE_STARRED_TRACKS,
+                title = "Starred (${snapshot.starredTrackIds.size})",
+                mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+            ),
+            browsableItem(
                 id = NODE_PLAYLISTS,
-                title = "Playlists (${snapshot.playlists.size})",
+                title = "Playlists (${snapshot.allPlaylists.size})",
                 mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
             ),
         )
         parentId == NODE_ALL_TRACKS -> snapshot.tracks.map { trackToMediaItem(it) }
-        parentId == NODE_PLAYLISTS -> snapshot.playlists.map { playlistToBrowsableItem(it) }
+        parentId == NODE_STARRED_TRACKS ->
+            snapshot.tracksForPlaylist(LibrarySnapshot.STARRED_TRACKS_PLAYLIST_ID).map { trackToMediaItem(it) }
+        parentId == NODE_PLAYLISTS -> snapshot.allPlaylists.map { playlistToBrowsableItem(it) }
         parentId.startsWith(PLAYLIST_PREFIX) -> {
             val plId = parentId.removePrefix(PLAYLIST_PREFIX)
             snapshot.tracksForPlaylist(plId).map { trackToMediaItem(it) }
@@ -54,6 +62,11 @@ object MediaTreeBuilder {
             "All Tracks",
             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
         )
+        mediaId == NODE_STARRED_TRACKS -> browsableItem(
+            NODE_STARRED_TRACKS,
+            "Starred",
+            MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+        )
         mediaId == NODE_PLAYLISTS -> browsableItem(
             NODE_PLAYLISTS,
             "Playlists",
@@ -61,7 +74,7 @@ object MediaTreeBuilder {
         )
         mediaId.startsWith(PLAYLIST_PREFIX) -> {
             val plId = mediaId.removePrefix(PLAYLIST_PREFIX)
-            snapshot.playlists.firstOrNull { it.id == plId }?.let { playlistToBrowsableItem(it) }
+            snapshot.allPlaylists.firstOrNull { it.id == plId }?.let { playlistToBrowsableItem(it) }
         }
         else -> snapshot.trackById[mediaId]?.let { trackToMediaItem(it) }
     }

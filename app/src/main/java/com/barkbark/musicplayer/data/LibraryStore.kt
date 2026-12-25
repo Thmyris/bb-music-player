@@ -1,6 +1,7 @@
 package com.barkbark.musicplayer.data
 
 import com.barkbark.musicplayer.model.LibrarySnapshot
+import com.barkbark.musicplayer.model.PlayerSettings
 import com.barkbark.musicplayer.model.Playlist
 import com.barkbark.musicplayer.model.ReplayGainInfo
 import com.barkbark.musicplayer.model.Track
@@ -10,19 +11,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 /**
- * Pure-JVM JSON-backed local music library & ReplayGain override store.
- * Persists synced tracks, playlists, and locally scanned ReplayGain values atomically.
+ * Pure-JVM JSON-backed local music library, user playlists, and ReplayGain override store.
+ * Persists synced tracks, playlists, starred/user playlists, and locally scanned ReplayGain values atomically.
  */
 class LibraryStore(
-    private val rootDir: File,
+    val rootDir: File,
     private val storageProvider: (() -> MusicStorageBackend)? = null,
 ) {
 
     val musicDir: File = File(rootDir, "music")
     private val libraryFile = File(rootDir, "library.json")
     private val rgOverridesFile = File(rootDir, "rg_overrides.json")
+    private val userPlaylistsFile = File(rootDir, "user_playlists.json")
     private val lock = Any()
 
     private val _library = MutableStateFlow(LibrarySnapshot())
@@ -40,7 +43,8 @@ class LibraryStore(
     fun reload() {
         synchronized(lock) {
             val overrides = loadRgOverridesLocked()
-            val snapshot = loadLibraryLocked(overrides)
+            val userPlaylists = loadUserPlaylistsLocked()
+            val snapshot = loadLibraryLocked(overrides, userPlaylists)
             _library.value = snapshot
         }
     }
@@ -48,6 +52,7 @@ class LibraryStore(
     fun saveLibrary(tracks: List<Track>, playlists: List<Playlist>, syncEpochMs: Long) {
         synchronized(lock) {
             val overrides = loadRgOverridesLocked()
+            val userPlaylists = loadUserPlaylistsLocked()
             val merged = tracks.map { track ->
                 val overrideRg = overrides[track.id]
                 val effectiveRg = when {
@@ -57,9 +62,130 @@ class LibraryStore(
                 }
                 track.copy(replayGain = effectiveRg)
             }
-            val snap = LibrarySnapshot(merged, playlists, syncEpochMs)
+            val snap = LibrarySnapshot(
+                tracks = merged,
+                playlists = playlists,
+                userPlaylists = userPlaylists,
+                lastSyncEpochMs = syncEpochMs,
+            )
             writeLibraryLocked(snap)
             _library.value = snap
+        }
+    }
+
+    data class StarToggleResult(
+        val added: Boolean,
+        val playlist: Playlist,
+    )
+
+    /**
+     * Toggles [trackId] starred state like YouTube's Save button:
+     * - If [trackId] is not starred in any user playlist, adds it to [preferredPlaylistId]
+     *   (falling back to the first user playlist / Favorites).
+     * - If [trackId] is already starred in one or more user playlists, removes it from them so
+     *   tapping a lit star unstars the track cleanly.
+     */
+    fun toggleQuickStar(trackId: String, preferredPlaylistId: String?): StarToggleResult {
+        synchronized(lock) {
+            val list = loadUserPlaylistsLocked().toMutableList()
+            val currentlyStarred = list.any { trackId in it.trackIds }
+            if (currentlyStarred) {
+                var primaryRemoved: Playlist? = null
+                for (i in list.indices) {
+                    val pl = list[i]
+                    if (trackId in pl.trackIds) {
+                        val updated = pl.copy(trackIds = pl.trackIds.filterNot { it == trackId })
+                        list[i] = updated
+                        if (primaryRemoved == null || pl.id == preferredPlaylistId) {
+                            primaryRemoved = updated
+                        }
+                    }
+                }
+                saveUserPlaylistsLocked(list)
+                return StarToggleResult(added = false, playlist = primaryRemoved ?: list.first())
+            } else {
+                val targetIdx = list.indexOfFirst { it.id == preferredPlaylistId }
+                    .takeIf { it >= 0 } ?: 0
+                val target = list[targetIdx]
+                val updated = target.copy(trackIds = target.trackIds + trackId)
+                list[targetIdx] = updated
+                saveUserPlaylistsLocked(list)
+                return StarToggleResult(added = true, playlist = updated)
+            }
+        }
+    }
+
+    /** Adds or removes [trackId] in a specific user playlist (from the long-press playlist picker). */
+    fun setTrackInUserPlaylist(trackId: String, playlistId: String, include: Boolean): Playlist? {
+        synchronized(lock) {
+            val list = loadUserPlaylistsLocked().toMutableList()
+            val idx = list.indexOfFirst { it.id == playlistId }
+            if (idx < 0) return null
+            val pl = list[idx]
+            val nextIds = if (include) {
+                if (trackId in pl.trackIds) pl.trackIds else pl.trackIds + trackId
+            } else {
+                pl.trackIds.filterNot { it == trackId }
+            }
+            val updated = pl.copy(trackIds = nextIds)
+            list[idx] = updated
+            saveUserPlaylistsLocked(list)
+            return updated
+        }
+    }
+
+    /** Creates a new user playlist (optionally pre-adding [initialTrackId]) and returns it. */
+    fun createUserPlaylist(rawName: String, initialTrackId: String? = null): Playlist {
+        val cleanName = rawName.trim().ifBlank { "Playlist" }
+        synchronized(lock) {
+            val list = loadUserPlaylistsLocked().toMutableList()
+            val existing = list.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+            if (existing != null) {
+                if (initialTrackId != null && initialTrackId !in existing.trackIds) {
+                    val idx = list.indexOf(existing)
+                    val updated = existing.copy(trackIds = existing.trackIds + initialTrackId)
+                    list[idx] = updated
+                    saveUserPlaylistsLocked(list)
+                    return updated
+                }
+                return existing
+            }
+            val id = "user_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+            val created = Playlist(
+                id = id,
+                name = cleanName,
+                trackIds = if (initialTrackId != null) listOf(initialTrackId) else emptyList(),
+                isUserPlaylist = true,
+            )
+            list.add(created)
+            saveUserPlaylistsLocked(list)
+            return created
+        }
+    }
+
+    /** Renames an existing user playlist (including renaming "Favorites"). */
+    fun renameUserPlaylist(playlistId: String, newRawName: String): Playlist? {
+        val cleanName = newRawName.trim()
+        if (cleanName.isEmpty()) return null
+        synchronized(lock) {
+            val list = loadUserPlaylistsLocked().toMutableList()
+            val idx = list.indexOfFirst { it.id == playlistId }
+            if (idx < 0) return null
+            val updated = list[idx].copy(name = cleanName)
+            list[idx] = updated
+            saveUserPlaylistsLocked(list)
+            return updated
+        }
+    }
+
+    /** Deletes a user playlist (if the last playlist is deleted, resets to an empty Favorites playlist). */
+    fun deleteUserPlaylist(playlistId: String) {
+        synchronized(lock) {
+            val list = loadUserPlaylistsLocked().filterNot { it.id == playlistId }.toMutableList()
+            if (list.isEmpty()) {
+                list.add(defaultFavoritesPlaylist())
+            }
+            saveUserPlaylistsLocked(list)
         }
     }
 
@@ -67,13 +193,16 @@ class LibraryStore(
         if (scanned.isEmpty()) return
         synchronized(lock) {
             val overrides = loadRgOverridesLocked().toMutableMap()
-            overrides.putAll(scanned)
+            for ((trackId, incoming) in scanned) {
+                val prev = overrides[trackId]
+                overrides[trackId] = incoming.mergeWith(prev)
+            }
             writeRgOverridesLocked(overrides)
 
             val cur = _library.value
             val updatedTracks = cur.tracks.map { t ->
                 val rg = scanned[t.id] ?: return@map t
-                t.copy(replayGain = rg)
+                t.copy(replayGain = rg.mergeWith(t.replayGain))
             }
             val snap = cur.copy(tracks = updatedTracks)
             writeLibraryLocked(snap)
@@ -85,8 +214,40 @@ class LibraryStore(
         loadRgOverridesLocked()
     }
 
-    private fun loadLibraryLocked(overrides: Map<String, ReplayGainInfo>): LibrarySnapshot {
-        if (!libraryFile.isFile) return LibrarySnapshot()
+    private fun defaultFavoritesPlaylist(): Playlist = Playlist(
+        id = PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID,
+        name = PlayerSettings.DEFAULT_FAVS_PLAYLIST_NAME,
+        trackIds = emptyList(),
+        isUserPlaylist = true,
+    )
+
+    private fun loadUserPlaylistsLocked(): List<Playlist> {
+        if (!userPlaylistsFile.isFile) return listOf(defaultFavoritesPlaylist())
+        return try {
+            val arr = JSONArray(userPlaylistsFile.readText())
+            val list = ArrayList<Playlist>(arr.length())
+            for (i in 0 until arr.length()) {
+                list.add(Playlist.fromJson(arr.getJSONObject(i), forceUser = true))
+            }
+            if (list.isEmpty()) listOf(defaultFavoritesPlaylist()) else list
+        } catch (_: Exception) {
+            listOf(defaultFavoritesPlaylist())
+        }
+    }
+
+    private fun saveUserPlaylistsLocked(playlists: List<Playlist>) {
+        val arr = JSONArray().apply {
+            playlists.forEach { put(it.copy(isUserPlaylist = true).toJson()) }
+        }
+        writeAtomically(userPlaylistsFile, arr.toString(2))
+        _library.value = _library.value.copy(userPlaylists = playlists)
+    }
+
+    private fun loadLibraryLocked(
+        overrides: Map<String, ReplayGainInfo>,
+        userPlaylists: List<Playlist>,
+    ): LibrarySnapshot {
+        if (!libraryFile.isFile) return LibrarySnapshot(userPlaylists = userPlaylists)
         return try {
             val obj = JSONObject(libraryFile.readText())
             val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
@@ -129,10 +290,11 @@ class LibraryStore(
             LibrarySnapshot(
                 tracks = tracks,
                 playlists = playlists,
+                userPlaylists = userPlaylists,
                 lastSyncEpochMs = obj.optLong("last_sync_epoch_ms", 0L),
             )
         } catch (_: Exception) {
-            LibrarySnapshot()
+            LibrarySnapshot(userPlaylists = userPlaylists)
         }
     }
 

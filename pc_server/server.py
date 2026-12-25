@@ -19,7 +19,7 @@ import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from library import MusicLibrary  # noqa: E402
@@ -126,9 +126,12 @@ def make_handler(library: MusicLibrary, token: str):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
                 return
 
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path == "/api/scan-replaygain":
-                status_msg = library.start_background_scan()
+                qs = parse_qs(parsed.query)
+                mode = (qs.get("mode", ["track"])[0] or "track").strip().lower()
+                status_msg = library.start_background_scan(album_gain=(mode == "album"))
                 self._send_json(HTTPStatus.OK, {"status": status_msg})
                 return
 
@@ -212,6 +215,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765)")
     parser.add_argument("--token", default="", help="Optional shared sync token (recommended)")
     parser.add_argument("--scan-on-start", action="store_true", help="Scan missing ReplayGain on startup")
+    parser.add_argument("--album-scan", action="store_true", help="Include Album Gain when scanning on startup")
     args = parser.parse_args(argv)
 
     if not os.path.isdir(args.music):
@@ -226,7 +230,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     )
 
     if args.scan_on_start:
-        library.start_background_scan()
+        library.start_background_scan(album_gain=args.album_scan)
 
     health = library.health()
     ts_ip = detect_tailscale_ip()

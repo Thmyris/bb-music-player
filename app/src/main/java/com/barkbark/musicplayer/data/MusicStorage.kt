@@ -9,6 +9,8 @@ import com.barkbark.musicplayer.model.Playlist
 import com.barkbark.musicplayer.model.ReplayGainInfo
 import com.barkbark.musicplayer.model.Track
 import com.barkbark.musicplayer.replaygain.ReplayGainTagParser
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -32,6 +34,7 @@ data class StoredFile(
  */
 interface MusicStorageBackend {
     val displayPath: String
+    val detailPath: String
     val isDefault: Boolean
     val rootIdentifier: String
 
@@ -53,7 +56,18 @@ class FileDirectoryBackend(
 ) : MusicStorageBackend {
 
     override val displayPath: String
-        get() = labelOverride ?: if (isDefault) "App storage (default)" else rootDir.absolutePath
+        get() = labelOverride ?: if (isDefault) {
+            "App-private storage (${rootDir.absolutePath})"
+        } else {
+            rootDir.absolutePath
+        }
+
+    override val detailPath: String
+        get() = if (isDefault) {
+            "${rootDir.absolutePath} — private app folder (hidden from phone file managers; tap Move Music… to move to a visible folder)"
+        } else {
+            rootDir.absolutePath
+        }
 
     override val rootIdentifier: String =
         "file:" + runCatching { rootDir.canonicalPath }
@@ -179,6 +193,8 @@ class SafTreeBackend(
     override val isDefault: Boolean = false
 
     override val displayPath: String = MusicFolderManager.formatTreeUriLabel(treeUri)
+
+    override val detailPath: String = displayPath
 
     override val rootIdentifier: String =
         "saf:${treeUri.authority.orEmpty()}:${treeDocId.replace('\\', '/').trimEnd('/')}"
@@ -341,6 +357,8 @@ class SafTreeBackend(
         val parentDocId = ensureDirectoryDocId(segments.dropLast(1))
 
         // Delete any pre-existing document with the same name so SAF never appends "(1)" or leaves trailing bytes.
+        // Instead of deleting BEFORE writing, check if we are replacing an existing file only when safe:
+        // Note: moveMusicFolder creates a backup or picks a non-colliding path, while sync overwrites changed tracks.
         val existing = queryChildren(parentDocId).firstOrNull {
             !it.isDirectory && it.name.equals(fileName, ignoreCase = true)
         }
@@ -672,18 +690,110 @@ object MusicFolderManager {
         )
     }
 
+    private const val MOVE_JOURNAL_FILENAME = "move_journal.json"
+
     /**
-     * Moves all music files from [sourceBackend] into [destBackend] safely:
-     * 1. Copies every file into [destBackend] and verifies byte size before deleting anything.
-     * 2. If any copy fails or is cancelled, cleans up only partial destination writes and leaves
-     *    [sourceBackend] and [libraryStore] completely untouched.
-     * 3. Updates [libraryStore] track paths atomically, then deletes the moved files from [sourceBackend].
+     * Crash-recovery fallback: if the app or OS killed the process mid-move before completion,
+     * cleans up partial destination copies during phase `"COPYING"` (keeping source folder active)
+     * or finishes source file deletion during phase `"COMMITTED"` (promoting destination folder).
+     */
+    fun recoverInterruptedMove(
+        context: Context?,
+        settingsStore: SettingsStore?,
+        libraryStore: LibraryStore,
+        backendResolver: (String) -> MusicStorageBackend = { uri ->
+            if (context != null) backendFor(context, uri)
+            else if (uri.isBlank()) FileDirectoryBackend(libraryStore.musicDir, isDefault = true)
+            else FileDirectoryBackend(File(uri), isDefault = false)
+        },
+    ): String? {
+        val journalFile = File(libraryStore.rootDir, MOVE_JOURNAL_FILENAME)
+        if (!journalFile.isFile) return null
+        return try {
+            val obj = JSONObject(journalFile.readText())
+            val phase = obj.optString("phase", "COPYING")
+            val sourceUri = obj.optString("source_uri", "")
+            val destUri = obj.optString("dest_uri", "")
+            if (phase == "COMMITTED") {
+                settingsStore?.update { it.copy(musicFolderUri = destUri) }
+                val srcBackend = runCatching { backendResolver(sourceUri) }.getOrNull()
+                val srcArr = obj.optJSONArray("source_locations") ?: JSONArray()
+                if (srcBackend != null) {
+                    for (i in 0 until srcArr.length()) {
+                        val loc = srcArr.optString(i)
+                        if (loc.isNotEmpty()) runCatching { srcBackend.delete(loc) }
+                    }
+                    runCatching { srcBackend.pruneEmptyDirs() }
+                }
+                journalFile.delete()
+                "Finished cleanup from previous music folder move."
+            } else {
+                // Phase COPYING: original source folder & library.json are intact; clean up partial dest files
+                settingsStore?.update { it.copy(musicFolderUri = sourceUri) }
+                val dstBackend = runCatching { backendResolver(destUri) }.getOrNull()
+                val createdArr = obj.optJSONArray("created_dest_locations") ?: JSONArray()
+                if (dstBackend != null) {
+                    for (i in 0 until createdArr.length()) {
+                        val loc = createdArr.optString(i)
+                        if (loc.isNotEmpty()) runCatching { dstBackend.delete(loc) }
+                    }
+                    runCatching { dstBackend.pruneEmptyDirs() }
+                }
+                journalFile.delete()
+                "Recovered from interrupted folder move (original music folder restored intact)."
+            }
+        } catch (_: Exception) {
+            runCatching { journalFile.delete() }
+            null
+        }
+    }
+
+    private fun writeMoveJournal(
+        journalFile: File,
+        phase: String,
+        sourceUri: String,
+        destUri: String,
+        createdDestLocations: List<String>,
+        sourceLocations: List<String>,
+    ) {
+        val obj = JSONObject().apply {
+            put("phase", phase)
+            put("source_uri", sourceUri)
+            put("dest_uri", destUri)
+            put("created_dest_locations", JSONArray(createdDestLocations))
+            put("source_locations", JSONArray(sourceLocations))
+        }
+        val tmp = File(journalFile.parentFile, "${journalFile.name}.tmp")
+        runCatching {
+            tmp.writeText(obj.toString())
+            if (!tmp.renameTo(journalFile)) {
+                journalFile.writeText(obj.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    /**
+     * Moves all music files from [sourceBackend] into [destBackend] with full mid-move failure
+     * and process-crash fallback:
+     * 1. Pre-records a crash-recovery journal (`move_journal.json`) and avoids overwriting
+     *    pre-existing destination files of different sizes so existing user files are never lost.
+     * 2. Copies every file into [destBackend] and verifies exact byte size + destination existence
+     *    before touching any source file or changing settings.
+     * 3. If any copy fails, disconnects, runs out of space, or is cancelled mid-move, automatically
+     *    rolls back only files created during this move and keeps [sourceBackend] and [libraryStore]
+     *    100% intact as the active fallback.
+     * 4. Only after all files are verified, commits [libraryStore] + journal phase `"COMMITTED"`,
+     *    deletes the old source copies, and clears the journal.
      */
     fun moveMusicFolder(
         sourceBackend: MusicStorageBackend,
         destBackend: MusicStorageBackend,
         libraryStore: LibraryStore,
         context: Context? = null,
+        sourceUri: String = "",
+        destUri: String = "",
+        settingsStore: SettingsStore? = null,
         cancelled: () -> Boolean = { false },
         onProgress: (MoveProgress) -> Unit = {},
     ): MoveResult {
@@ -707,6 +817,9 @@ object MusicFolderManager {
             throw FolderOperationException(e.message ?: "Could not access destination folder.", e)
         }
         val preExistingDestLocations = existingDestFiles.mapTo(HashSet()) { it.location }
+        val preExistingDestByRelLower = existingDestFiles.associateBy {
+            it.relativePath.replace('\\', '/').lowercase(Locale.US)
+        }
 
         data class MovePlanItem(
             val track: Track?,
@@ -714,27 +827,45 @@ object MusicFolderManager {
             val sourceSize: Long,
             val destRelPath: String,
             val displayName: String,
+            val reuseExistingDest: StoredFile? = null,
         )
 
         val plan = ArrayList<MovePlanItem>()
         val claimedRelPaths = HashSet<String>()
         val plannedSourceLocations = HashSet<String>()
 
-        for (track in snapshot.tracks) {
-            if (!sourceBackend.exists(track.localPath)) continue
-            var rel = sanitizeRelativePath(track.relativePath, track.id)
+        fun resolveSafeDestPath(baseRel: String, token: String, srcSize: Long): Pair<String, StoredFile?> {
+            var rel = baseRel
+            val existingSameRel = preExistingDestByRelLower[rel.lowercase(Locale.US)]
+            if (existingSameRel != null) {
+                if (srcSize > 0L && existingSameRel.size == srcSize && rel.lowercase(Locale.US) !in claimedRelPaths) {
+                    claimedRelPaths.add(rel.lowercase(Locale.US))
+                    return rel to existingSameRel
+                }
+                // Pre-existing different file in destination -> disambiguate so rollback never clobbers it
+                rel = disambiguateRelativePath(rel, token)
+            }
             if (!claimedRelPaths.add(rel.lowercase(Locale.US))) {
-                rel = disambiguateRelativePath(rel, track.id)
+                rel = disambiguateRelativePath(rel, token)
                 claimedRelPaths.add(rel.lowercase(Locale.US))
             }
+            return rel to null
+        }
+
+        for (track in snapshot.tracks) {
+            if (!sourceBackend.exists(track.localPath)) continue
+            val srcSize = sourceBackend.length(track.localPath).takeIf { it > 0L } ?: track.size
+            val baseRel = sanitizeRelativePath(track.relativePath, track.id)
+            val (rel, reusable) = resolveSafeDestPath(baseRel, track.id, srcSize)
             plannedSourceLocations.add(track.localPath)
             plan.add(
                 MovePlanItem(
                     track = track,
                     sourceLocation = track.localPath,
-                    sourceSize = sourceBackend.length(track.localPath).takeIf { it > 0L } ?: track.size,
+                    sourceSize = srcSize,
                     destRelPath = rel,
                     displayName = track.title.ifBlank { rel.substringAfterLast('/') },
+                    reuseExistingDest = reusable,
                 ),
             )
         }
@@ -743,11 +874,8 @@ object MusicFolderManager {
             if (sf.location in plannedSourceLocations) continue
             val ext = sf.relativePath.substringAfterLast('.', "").lowercase(Locale.US)
             if (ext !in AUDIO_EXTENSIONS && ext !in PLAYLIST_EXTENSIONS) continue
-            var rel = sanitizeRelativePath(sf.relativePath)
-            if (!claimedRelPaths.add(rel.lowercase(Locale.US))) {
-                rel = disambiguateRelativePath(rel, trackIdForRelativePath(sf.relativePath))
-                claimedRelPaths.add(rel.lowercase(Locale.US))
-            }
+            val baseRel = sanitizeRelativePath(sf.relativePath)
+            val (rel, reusable) = resolveSafeDestPath(baseRel, trackIdForRelativePath(sf.relativePath), sf.size)
             plannedSourceLocations.add(sf.location)
             plan.add(
                 MovePlanItem(
@@ -756,6 +884,7 @@ object MusicFolderManager {
                     sourceSize = sf.size,
                     destRelPath = rel,
                     displayName = rel.substringAfterLast('/'),
+                    reuseExistingDest = reusable,
                 ),
             )
         }
@@ -763,6 +892,7 @@ object MusicFolderManager {
         if (plan.isEmpty()) {
             // Nothing in source folder yet; index destination in case it already has music
             chooseFolder(destBackend, libraryStore, context = context)
+            settingsStore?.update { it.copy(musicFolderUri = destUri) }
             return MoveResult(
                 movedTracks = 0,
                 movedExtraFiles = 0,
@@ -771,29 +901,57 @@ object MusicFolderManager {
             )
         }
 
+        val journalFile = File(libraryStore.rootDir, MOVE_JOURNAL_FILENAME)
+        val allSourceLocations = plan.map { it.sourceLocation }
         val newlyCreatedDestLocations = ArrayList<String>(plan.size)
         val movedByTrackId = HashMap<String, StoredFile>(plan.size)
         var extraMoved = 0
         var bytesMoved = 0L
 
+        writeMoveJournal(
+            journalFile = journalFile,
+            phase = "COPYING",
+            sourceUri = sourceUri,
+            destUri = destUri,
+            createdDestLocations = emptyList(),
+            sourceLocations = allSourceLocations,
+        )
+
         try {
             for ((idx, item) in plan.withIndex()) {
-                if (cancelled()) throw FolderOperationException("Move cancelled.")
+                if (cancelled()) throw FolderOperationException("Move cancelled (kept current music folder intact).")
                 onProgress(MoveProgress(idx, plan.size, item.displayName))
 
-                val written = destBackend.writeFile(item.destRelPath) { out ->
-                    sourceBackend.openInputStream(item.sourceLocation).use { input ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            if (cancelled()) throw FolderOperationException("Move cancelled.")
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
+                val written = if (item.reuseExistingDest != null && destBackend.exists(item.reuseExistingDest.location)) {
+                    item.reuseExistingDest
+                } else {
+                    destBackend.writeFile(item.destRelPath) { out ->
+                        sourceBackend.openInputStream(item.sourceLocation).use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                if (cancelled()) {
+                                    throw FolderOperationException("Move cancelled (kept current music folder intact).")
+                                }
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
                         }
                     }
                 }
                 if (written.location !in preExistingDestLocations) {
                     newlyCreatedDestLocations.add(written.location)
+                    writeMoveJournal(
+                        journalFile = journalFile,
+                        phase = "COPYING",
+                        sourceUri = sourceUri,
+                        destUri = destUri,
+                        createdDestLocations = newlyCreatedDestLocations,
+                        sourceLocations = allSourceLocations,
+                    )
+                }
+                if (!destBackend.exists(written.location)) {
+                    throw FolderOperationException("Destination could not verify '${item.displayName}'.")
                 }
                 if (item.sourceSize > 0L && written.size != item.sourceSize) {
                     throw FolderOperationException(
@@ -808,17 +966,25 @@ object MusicFolderManager {
                 }
             }
             onProgress(MoveProgress(plan.size, plan.size, ""))
-        } catch (e: Exception) {
-            // Roll back only files created during this failed move; original folder remains 100% intact.
+        } catch (e: Throwable) {
+            // Automatic fallback: roll back partial destination copies and keep original folder active & 100% intact.
             for (loc in newlyCreatedDestLocations) {
                 runCatching { destBackend.delete(loc) }
             }
             runCatching { destBackend.pruneEmptyDirs() }
-            if (e is FolderOperationException) throw e
-            throw FolderOperationException("Move failed (original files untouched): ${e.message}", e)
+            runCatching { journalFile.delete() }
+            if (e is Error) throw e
+            val reason = e.message?.removePrefix("Move failed: ") ?: "unexpected storage error"
+            if (e is FolderOperationException && reason.contains("kept current music folder", ignoreCase = true)) {
+                throw e
+            }
+            throw FolderOperationException(
+                "Move failed ($reason). Kept original music folder at ${sourceBackend.displayPath}.",
+                e,
+            )
         }
 
-        // All files safely verified in destination -> update library atomically, then clean up old folder.
+        // All files safely verified in destination -> mark journal COMMITTED, update library & settings, then clean source.
         val updatedTracks = ArrayList<Track>(snapshot.tracks.size + extraMoved)
         for (track in snapshot.tracks) {
             val moved = movedByTrackId[track.id]
@@ -833,6 +999,15 @@ object MusicFolderManager {
             }
         }
 
+        writeMoveJournal(
+            journalFile = journalFile,
+            phase = "COMMITTED",
+            sourceUri = sourceUri,
+            destUri = destUri,
+            createdDestLocations = newlyCreatedDestLocations,
+            sourceLocations = allSourceLocations,
+        )
+
         if (extraMoved > 0) {
             // Index destination so any extra audio files moved alongside tracked songs are included too
             libraryStore.saveLibrary(updatedTracks, snapshot.playlists, snapshot.lastSyncEpochMs)
@@ -840,11 +1015,13 @@ object MusicFolderManager {
         } else {
             libraryStore.saveLibrary(updatedTracks, snapshot.playlists, snapshot.lastSyncEpochMs)
         }
+        settingsStore?.update { it.copy(musicFolderUri = destUri) }
 
         for (item in plan) {
             runCatching { sourceBackend.delete(item.sourceLocation) }
         }
         runCatching { sourceBackend.pruneEmptyDirs() }
+        runCatching { journalFile.delete() }
 
         return MoveResult(
             movedTracks = movedByTrackId.size,

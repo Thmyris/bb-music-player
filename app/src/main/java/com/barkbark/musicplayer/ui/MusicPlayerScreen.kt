@@ -4,9 +4,12 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,8 +29,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -64,6 +69,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +83,7 @@ import com.barkbark.musicplayer.MusicPlayerApp
 import com.barkbark.musicplayer.data.MusicFolderManager
 import com.barkbark.musicplayer.model.LibrarySnapshot
 import com.barkbark.musicplayer.model.PlayerSettings
+import com.barkbark.musicplayer.model.Playlist
 import com.barkbark.musicplayer.model.ReplayGainMode
 import com.barkbark.musicplayer.model.Track
 import com.barkbark.musicplayer.playback.PlaybackUiState
@@ -111,6 +120,7 @@ fun BarkBarkMusicRoot(
     onRequestBluetoothPermission: () -> Unit,
     onPickMusicFolder: ((Uri?) -> Unit) -> Unit,
 ) {
+    val context = LocalContext.current
     val settings by app.settingsStore.settings.collectAsStateWithLifecycle()
     val library by app.libraryStore.library.collectAsStateWithLifecycle()
     val playback by controller.state.collectAsStateWithLifecycle()
@@ -118,11 +128,15 @@ fun BarkBarkMusicRoot(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedPlaylistId by remember { mutableStateOf(LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID) }
+    var pickerTrackId by remember { mutableStateOf<String?>(null) }
+    var renamingPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var creatingPlaylistForTrackId by remember { mutableStateOf<String?>(null) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(library) {
-        if (selectedPlaylistId != LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID &&
-            library.playlists.none { it.id == selectedPlaylistId }
-        ) {
+        val validSpecial = selectedPlaylistId == LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID ||
+            selectedPlaylistId == LibrarySnapshot.STARRED_TRACKS_PLAYLIST_ID
+        if (!validSpecial && library.allPlaylists.none { it.id == selectedPlaylistId }) {
             selectedPlaylistId = LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID
         }
     }
@@ -139,6 +153,21 @@ fun BarkBarkMusicRoot(
     var folderBusy by remember { mutableStateOf(false) }
     var folderStatus by remember { mutableStateOf<String?>(null) }
     var folderFraction by remember { mutableFloatStateOf(-1f) }
+
+    fun handleQuickStarTap(trackId: String) {
+        val preferredId = app.settingsStore.current.lastStarPlaylistId
+        val res = app.libraryStore.toggleQuickStar(trackId, preferredId)
+        if (res.added) {
+            app.settingsStore.update { it.copy(lastStarPlaylistId = res.playlist.id) }
+            Toast.makeText(
+                context,
+                "Added to ${res.playlist.name} (hold star to pick playlist)",
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            Toast.makeText(context, "Removed from ${res.playlist.name}", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun runSync() {
         if (syncBusy || folderBusy) return
@@ -177,7 +206,8 @@ fun BarkBarkMusicRoot(
                         )
                     }
                 }
-                syncStatus = "Synced ${res.totalTracks} tracks (${res.downloaded} new, ${res.skippedUpToDate} up to date)."
+                val destLabel = app.currentMusicStorage().displayPath
+                syncStatus = "Synced ${res.totalTracks} tracks (${res.downloaded} new, ${res.skippedUpToDate} up to date) \u2192 $destLabel"
             } catch (e: Exception) {
                 syncStatus = "Sync failed: ${e.message}"
             } finally {
@@ -193,13 +223,16 @@ fun BarkBarkMusicRoot(
             scanStatus = "No synced tracks to scan."
             return
         }
+        val albumScan = app.settingsStore.current.replayGain.scanAlbumGain
+        val modeLabel = if (albumScan) "Track + Album" else "Track"
         scanFraction = 0f
-        scanStatus = "Scanning ReplayGain\u2026"
+        scanStatus = "Scanning ReplayGain ($modeLabel)\u2026"
         scanJob = scope.launch {
             try {
                 val scanned = AndroidReplayGainScanner.scanTracks(
                     tracks = tracks,
                     forceRescan = forceRescan,
+                    scanAlbumGain = albumScan,
                     context = app,
                     onProgress = { p ->
                         val frac = if (p.total > 0) p.completed.toFloat() / p.total else 1f
@@ -218,9 +251,9 @@ fun BarkBarkMusicRoot(
                     app.libraryStore.saveReplayGainOverrides(scanned)
                 }
                 scanStatus = if (scanned.isEmpty()) {
-                    "All tracks already have ReplayGain."
+                    "All tracks already have $modeLabel ReplayGain."
                 } else {
-                    "Scanned ReplayGain for ${scanned.size} track(s)."
+                    "Scanned $modeLabel ReplayGain for ${scanned.size} track(s)."
                 }
             } catch (_: CancellationException) {
                 scanStatus = "Scan cancelled."
@@ -271,7 +304,8 @@ fun BarkBarkMusicRoot(
     fun runMoveMusicFolder(targetUriString: String) {
         if (folderBusy || syncBusy || scanJob?.isActive == true) return
         val trimmed = targetUriString.trim()
-        if (trimmed == app.settingsStore.current.musicFolderUri.trim()) {
+        val prevUri = app.settingsStore.current.musicFolderUri.trim()
+        if (trimmed == prevUri) {
             folderStatus = "Music folder is already at that location."
             return
         }
@@ -285,11 +319,14 @@ fun BarkBarkMusicRoot(
                     withContext(Dispatchers.IO) {
                         val srcBackend = app.currentMusicStorage()
                         val dstBackend = MusicFolderManager.backendFor(app, trimmed)
-                        val moved = MusicFolderManager.moveMusicFolder(
+                        MusicFolderManager.moveMusicFolder(
                             sourceBackend = srcBackend,
                             destBackend = dstBackend,
                             libraryStore = app.libraryStore,
                             context = app,
+                            sourceUri = prevUri,
+                            destUri = trimmed,
+                            settingsStore = app.settingsStore,
                             onProgress = { p ->
                                 val frac = if (p.totalFiles > 0) p.completedFiles.toFloat() / p.totalFiles else 1f
                                 val msg = if (p.currentFileName.isNotBlank()) {
@@ -303,8 +340,6 @@ fun BarkBarkMusicRoot(
                                 }
                             },
                         )
-                        app.settingsStore.update { it.copy(musicFolderUri = trimmed) }
-                        moved
                     }
                 }
                 controller.reloadAfterFolderChange(resume)
@@ -316,7 +351,7 @@ fun BarkBarkMusicRoot(
                 }
             } catch (e: Exception) {
                 controller.reloadAfterFolderChange(resume)
-                folderStatus = "Move failed: ${e.message}"
+                folderStatus = e.message ?: "Move failed (kept current music folder)."
             } finally {
                 folderBusy = false
             }
@@ -324,6 +359,70 @@ fun BarkBarkMusicRoot(
     }
 
     UpdateDialogs(app.updateManager)
+
+    // Long-press Star -> YouTube-style "Save track to..." playlist picker dialog
+    val activePickerTrack = pickerTrackId?.let { library.trackById[it] }
+    if (activePickerTrack != null) {
+        StarPlaylistPickerDialog(
+            track = activePickerTrack,
+            userPlaylists = library.userPlaylists,
+            lastUsedPlaylistId = settings.lastStarPlaylistId,
+            onTogglePlaylist = { pl, checked ->
+                app.libraryStore.setTrackInUserPlaylist(activePickerTrack.id, pl.id, checked)
+                if (checked) {
+                    app.settingsStore.update { it.copy(lastStarPlaylistId = pl.id) }
+                }
+            },
+            onRenamePlaylist = { pl -> renamingPlaylist = pl },
+            onNewPlaylist = {
+                creatingPlaylistForTrackId = activePickerTrack.id
+                showCreatePlaylistDialog = true
+            },
+            onDismiss = { pickerTrackId = null },
+        )
+    }
+
+    if (showCreatePlaylistDialog) {
+        PlaylistNameDialog(
+            title = "New Playlist",
+            initialName = "",
+            confirmLabel = "Create",
+            onConfirm = { newName ->
+                val created = app.libraryStore.createUserPlaylist(newName, creatingPlaylistForTrackId)
+                app.settingsStore.update { it.copy(lastStarPlaylistId = created.id) }
+                showCreatePlaylistDialog = false
+                creatingPlaylistForTrackId = null
+            },
+            onDismiss = {
+                showCreatePlaylistDialog = false
+                creatingPlaylistForTrackId = null
+            },
+        )
+    }
+
+    val targetRename = renamingPlaylist
+    if (targetRename != null) {
+        PlaylistNameDialog(
+            title = "Rename Playlist",
+            initialName = targetRename.name,
+            confirmLabel = "Save",
+            allowDelete = library.userPlaylists.size > 1,
+            onDelete = {
+                app.libraryStore.deleteUserPlaylist(targetRename.id)
+                if (settings.lastStarPlaylistId == targetRename.id) {
+                    val fallbackId = app.libraryStore.current.userPlaylists.firstOrNull()?.id
+                        ?: PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID
+                    app.settingsStore.update { it.copy(lastStarPlaylistId = fallbackId) }
+                }
+                renamingPlaylist = null
+            },
+            onConfirm = { newName ->
+                app.libraryStore.renameUserPlaylist(targetRename.id, newName)
+                renamingPlaylist = null
+            },
+            onDismiss = { renamingPlaylist = null },
+        )
+    }
 
     Scaffold(
         containerColor = BarkBarkColors.Background,
@@ -377,12 +476,22 @@ fun BarkBarkMusicRoot(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            val currentFolderLabel = remember(settings.musicFolderUri) {
+                MusicFolderManager.backendFor(context, settings.musicFolderUri).displayPath
+            }
             when (Tab.entries[selectedTab]) {
                 Tab.PLAYER -> PlayerTab(
                     playback = playback,
                     settings = settings,
                     liveRg = liveRg,
                     trackCount = library.tracks.size,
+                    isCurrentStarred = playback.currentTrackId?.let { library.isTrackStarred(it) } == true,
+                    onTapStar = {
+                        playback.currentTrackId?.let { handleQuickStarTap(it) }
+                    },
+                    onLongPressStar = {
+                        playback.currentTrackId?.let { pickerTrackId = it }
+                    },
                     onTogglePlayPause = controller::togglePlayPause,
                     onSkipNext = controller::skipNext,
                     onSkipPrevious = controller::skipPrevious,
@@ -399,6 +508,7 @@ fun BarkBarkMusicRoot(
                     library = library,
                     selectedPlaylistId = selectedPlaylistId,
                     currentTrackId = playback.currentTrackId,
+                    currentFolderDisplay = currentFolderLabel,
                     syncBusy = syncBusy || folderBusy,
                     syncFraction = syncFraction,
                     syncStatus = syncStatus,
@@ -406,6 +516,13 @@ fun BarkBarkMusicRoot(
                     scanFraction = scanFraction,
                     scanStatus = scanStatus,
                     onSelectPlaylist = { selectedPlaylistId = it },
+                    onRenameUserPlaylist = { renamingPlaylist = it },
+                    onNewUserPlaylist = {
+                        creatingPlaylistForTrackId = null
+                        showCreatePlaylistDialog = true
+                    },
+                    onTapStar = ::handleQuickStarTap,
+                    onLongPressStar = { pickerTrackId = it },
                     onPlayTrack = { tracks, index, plId ->
                         controller.playTracks(tracks, index, plId)
                         selectedTab = Tab.PLAYER.ordinal
@@ -448,11 +565,197 @@ fun BarkBarkMusicRoot(
 }
 
 @Composable
+private fun StarButton(
+    starred: Boolean,
+    enabled: Boolean = true,
+    contentDescription: String = if (starred) "Unstar track (hold for playlists)" else "Star track (hold for playlists)",
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    @OptIn(ExperimentalFoundationApi::class)
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .semantics { this.contentDescription = contentDescription }
+            .then(
+                if (enabled) {
+                    Modifier.combinedClickable(
+                        role = Role.Button,
+                        onClick = onTap,
+                        onLongClick = onLongPress,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (starred) AppIcons.StarFilled else AppIcons.StarOutline,
+            contentDescription = null,
+            tint = when {
+                !enabled -> BarkBarkColors.TextMuted.copy(alpha = 0.4f)
+                starred -> BarkBarkColors.Warning
+                else -> BarkBarkColors.TextMuted
+            },
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+@Composable
+private fun StarPlaylistPickerDialog(
+    track: Track,
+    userPlaylists: List<Playlist>,
+    lastUsedPlaylistId: String,
+    onTogglePlaylist: (Playlist, Boolean) -> Unit,
+    onRenamePlaylist: (Playlist) -> Unit,
+    onNewPlaylist: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BarkBarkColors.Surface,
+        titleContentColor = BarkBarkColors.TextHeading,
+        textContentColor = BarkBarkColors.TextPrimary,
+        title = {
+            Column {
+                Text("Save to playlist", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = track.title.ifBlank { track.relativePath.substringAfterLast('/') },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                userPlaylists.forEach { pl ->
+                    val checked = track.id in pl.trackIds
+                    val isDefaultTarget = pl.id == lastUsedPlaylistId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onTogglePlaylist(pl, !checked) }
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { onTogglePlaylist(pl, it) },
+                        )
+                        Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                            Text(
+                                text = pl.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = BarkBarkColors.TextHeading,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isDefaultTarget) {
+                                Text(
+                                    text = "Default on tap",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BarkBarkColors.Accent,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onRenamePlaylist(pl) },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Edit,
+                                contentDescription = "Rename ${pl.name}",
+                                tint = BarkBarkColors.TextMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = BarkBarkColors.Border, modifier = Modifier.padding(vertical = 4.dp))
+                TextButton(
+                    onClick = onNewPlaylist,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New playlist")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        },
+    )
+}
+
+@Composable
+private fun PlaylistNameDialog(
+    title: String,
+    initialName: String,
+    confirmLabel: String,
+    allowDelete: Boolean = false,
+    onDelete: (() -> Unit)? = null,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BarkBarkColors.Surface,
+        titleContentColor = BarkBarkColors.TextHeading,
+        textContentColor = BarkBarkColors.TextPrimary,
+        title = { Text(title, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Playlist name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (allowDelete && onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Text("Delete playlist", color = BarkBarkColors.Error)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (name.trim().isNotEmpty()) onConfirm(name.trim()) },
+                enabled = name.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+            ) {
+                Text(confirmLabel)
+            }
+        },
+    )
+}
+
+@Composable
 private fun PlayerTab(
     playback: PlaybackUiState,
     settings: PlayerSettings,
     liveRg: ReplayGainCalculator.AppliedGain,
     trackCount: Int,
+    isCurrentStarred: Boolean,
+    onTapStar: () -> Unit,
+    onLongPressStar: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -490,31 +793,47 @@ private fun PlayerTab(
             )
         }
 
-        // Track info
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = playback.title.ifBlank {
-                    if (trackCount == 0) "No music synced yet" else "Ready to play"
-                },
-                style = MaterialTheme.typography.titleLarge,
-                color = BarkBarkColors.TextHeading,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (playback.artist.isNotBlank() || playback.album.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                val subtitle = listOf(playback.artist, playback.album)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" \u2022 ")
+        // Track info + Star button (tap = add to latest playlist/Favorites, hold = choose/rename playlist)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Spacer(Modifier.width(40.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = BarkBarkColors.TextMuted,
-                    maxLines = 1,
+                    text = playback.title.ifBlank {
+                        if (trackCount == 0) "No music synced yet" else "Ready to play"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = BarkBarkColors.TextHeading,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (playback.artist.isNotBlank() || playback.album.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    val subtitle = listOf(playback.artist, playback.album)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" \u2022 ")
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BarkBarkColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            StarButton(
+                starred = isCurrentStarred,
+                enabled = !playback.currentTrackId.isNullOrBlank(),
+                onTap = onTapStar,
+                onLongPress = onLongPressStar,
+            )
         }
 
         // Live ReplayGain pill
@@ -684,6 +1003,7 @@ private fun LibraryTab(
     library: LibrarySnapshot,
     selectedPlaylistId: String,
     currentTrackId: String?,
+    currentFolderDisplay: String,
     syncBusy: Boolean,
     syncFraction: Float,
     syncStatus: String?,
@@ -691,6 +1011,10 @@ private fun LibraryTab(
     scanFraction: Float,
     scanStatus: String?,
     onSelectPlaylist: (String) -> Unit,
+    onRenameUserPlaylist: (Playlist) -> Unit,
+    onNewUserPlaylist: () -> Unit,
+    onTapStar: (String) -> Unit,
+    onLongPressStar: (String) -> Unit,
     onPlayTrack: (List<Track>, Int, String) -> Unit,
     onSyncNow: () -> Unit,
     onScanMissing: () -> Unit,
@@ -698,6 +1022,9 @@ private fun LibraryTab(
 ) {
     val visibleTracks = remember(library, selectedPlaylistId) {
         library.tracksForPlaylist(selectedPlaylistId)
+    }
+    val selectedUserPlaylist = remember(library, selectedPlaylistId) {
+        library.userPlaylists.firstOrNull { it.id == selectedPlaylistId }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -726,6 +1053,19 @@ private fun LibraryTab(
                     Text("Scan RG")
                 }
             }
+            if (selectedUserPlaylist != null) {
+                IconButton(
+                    onClick = { onRenameUserPlaylist(selectedUserPlaylist) },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Edit,
+                        contentDescription = "Rename ${selectedUserPlaylist.name}",
+                        tint = BarkBarkColors.Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
             Spacer(Modifier.weight(1f))
             Text(
                 text = "${visibleTracks.size} tracks",
@@ -733,6 +1073,16 @@ private fun LibraryTab(
                 color = BarkBarkColors.TextMuted,
             )
         }
+
+        // Visible download / music folder location line so the user always sees where tracks live
+        Text(
+            text = "Folder: $currentFolderDisplay",
+            style = MaterialTheme.typography.labelSmall,
+            color = BarkBarkColors.TextMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+        )
 
         if (syncBusy || syncStatus != null) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
@@ -766,13 +1116,14 @@ private fun LibraryTab(
             }
         }
 
-        // Playlist filter chips
+        // Playlist filter chips: All, ★ Starred, User playlists (Favorites/renamed/...), + Playlist, Synced playlists
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             FilterChip(
                 selected = selectedPlaylistId == LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID,
@@ -783,7 +1134,24 @@ private fun LibraryTab(
                     selectedLabelColor = BarkBarkColors.TextHeading,
                 ),
             )
-            library.playlists.forEach { pl ->
+            FilterChip(
+                selected = selectedPlaylistId == LibrarySnapshot.STARRED_TRACKS_PLAYLIST_ID,
+                onClick = { onSelectPlaylist(LibrarySnapshot.STARRED_TRACKS_PLAYLIST_ID) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = AppIcons.StarFilled,
+                        contentDescription = null,
+                        tint = BarkBarkColors.Warning,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                label = { Text("Starred (${library.starredTrackIds.size})") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = BarkBarkColors.AccentDim,
+                    selectedLabelColor = BarkBarkColors.TextHeading,
+                ),
+            )
+            library.allPlaylists.forEach { pl ->
                 FilterChip(
                     selected = selectedPlaylistId == pl.id,
                     onClick = { onSelectPlaylist(pl.id) },
@@ -794,14 +1162,35 @@ private fun LibraryTab(
                     ),
                 )
             }
+            FilterChip(
+                selected = false,
+                onClick = onNewUserPlaylist,
+                leadingIcon = {
+                    Icon(
+                        imageVector = AppIcons.Add,
+                        contentDescription = "New playlist",
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                label = { Text("New") },
+            )
         }
 
         HorizontalDivider(color = BarkBarkColors.Border)
 
         if (visibleTracks.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                val emptyText = when {
+                    library.tracks.isEmpty() ->
+                        "No synced tracks yet.\nConfigure your BarkBark Jarvis Tailscale address in Settings and tap Sync PC."
+                    selectedPlaylistId == LibrarySnapshot.STARRED_TRACKS_PLAYLIST_ID ->
+                        "No starred tracks yet.\nTap the star next to any track to save it, or hold the star to pick or rename a playlist."
+                    selectedUserPlaylist != null ->
+                        "No tracks in '${selectedUserPlaylist.name}' yet.\nTap or hold the star button on any track to add songs here."
+                    else -> "No tracks in this playlist."
+                }
                 Text(
-                    text = "No synced tracks yet.\nConfigure your BarkBark Jarvis Tailscale address in Settings and tap Sync PC.",
+                    text = emptyText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = BarkBarkColors.TextMuted,
                 )
@@ -813,12 +1202,13 @@ private fun LibraryTab(
             ) {
                 itemsIndexed(visibleTracks, key = { _, t -> t.id }) { idx, track ->
                     val isCurrent = track.id == currentTrackId
+                    val isStarred = library.isTrackStarred(track.id)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (isCurrent) BarkBarkColors.AccentDim.copy(alpha = 0.4f) else Color.Transparent)
                             .clickable { onPlayTrack(visibleTracks, idx, selectedPlaylistId) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -841,7 +1231,7 @@ private fun LibraryTab(
                                 )
                             }
                         }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         val rgVal = track.replayGain?.trackGainDb
                         Text(
                             text = if (rgVal != null) {
@@ -852,6 +1242,13 @@ private fun LibraryTab(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (rgVal != null) BarkBarkColors.TextMuted else BarkBarkColors.Warning,
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        StarButton(
+                            starred = isStarred,
+                            contentDescription = "Star ${track.title.ifBlank { track.id }}",
+                            onTap = { onTapStar(track.id) },
+                            onLongPress = { onLongPressStar(track.id) },
                         )
                     }
                     HorizontalDivider(color = BarkBarkColors.Border.copy(alpha = 0.5f))
@@ -885,8 +1282,11 @@ private fun SettingsTab(
     val scope = rememberCoroutineScope()
     val library by app.libraryStore.library.collectAsStateWithLifecycle()
 
-    val currentFolderDisplay = remember(settings.musicFolderUri) {
-        MusicFolderManager.backendFor(context, settings.musicFolderUri).displayPath
+    val currentBackend = remember(settings.musicFolderUri) {
+        MusicFolderManager.backendFor(context, settings.musicFolderUri)
+    }
+    val defaultBackend = remember {
+        MusicFolderManager.backendFor(context, "")
     }
     val totalLibraryBytes = remember(library.tracks) {
         library.tracks.sumOf { it.size.coerceAtLeast(0L) }
@@ -909,14 +1309,27 @@ private fun SettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // 0. Music Folder (Choose folder or Move music folder with files inside)
+        // 0. Music Folder (explicitly shows exact default path + choose/move with safe fallback)
         SettingsCard("Music Folder") {
             Text(
-                text = currentFolderDisplay,
+                text = currentBackend.displayPath,
                 style = MaterialTheme.typography.bodyMedium,
                 color = BarkBarkColors.TextHeading,
                 fontWeight = FontWeight.Medium,
             )
+            if (currentBackend.isDefault) {
+                Text(
+                    text = "Default app-private folder (hidden from phone file apps). Use Move Music\u2026 to move tracks into a visible folder like Music/BarkBark.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
+                )
+            } else {
+                Text(
+                    text = "Default download location: ${defaultBackend.displayPath}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BarkBarkColors.TextMuted,
+                )
+            }
             Text(
                 text = "${library.tracks.size} track(s) \u2022 ${formatBytes(totalLibraryBytes)}",
                 style = MaterialTheme.typography.bodySmall,
@@ -1043,10 +1456,13 @@ private fun SettingsTab(
             OutlinedButton(onClick = {
                 val u = serverUrl.trim()
                 val t = syncToken.trim()
-                serverMessage = "Starting PC ReplayGain scan\u2026"
+                val albumScan = settings.replayGain.scanAlbumGain
+                serverMessage = "Starting PC ReplayGain ${if (albumScan) "album" else "track"} scan\u2026"
                 scope.launch {
                     serverMessage = try {
-                        withContext(Dispatchers.IO) { SyncClient().triggerRemoteReplayGainScan(u, t) }
+                        withContext(Dispatchers.IO) {
+                            SyncClient().triggerRemoteReplayGainScan(u, t, albumScan = albumScan)
+                        }
                     } catch (e: Exception) {
                         "PC scan failed: ${e.message}"
                     }
@@ -1141,6 +1557,32 @@ private fun SettingsTab(
                     app.settingsStore.update { it.copy(replayGain = it.replayGain.copy(preventClipping = on)) }
                 },
             )
+            HorizontalDivider(color = BarkBarkColors.Border)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Scan type:", style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+                FilterChip(
+                    selected = !settings.replayGain.scanAlbumGain,
+                    onClick = {
+                        app.settingsStore.update {
+                            it.copy(replayGain = it.replayGain.copy(scanAlbumGain = false))
+                        }
+                    },
+                    label = { Text("Track scan") },
+                )
+                FilterChip(
+                    selected = settings.replayGain.scanAlbumGain,
+                    onClick = {
+                        app.settingsStore.update {
+                            it.copy(replayGain = it.replayGain.copy(scanAlbumGain = true))
+                        }
+                    },
+                    label = { Text("Album scan") },
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (scanBusy) {
                     OutlinedButton(onClick = onCancelScan) { Text("Cancel Scan") }

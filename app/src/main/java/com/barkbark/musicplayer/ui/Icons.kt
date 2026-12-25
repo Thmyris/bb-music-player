@@ -145,6 +145,98 @@ object AppIcons {
         }
     }
 
+    val StarFilled: ImageVector by lazy {
+        icon("StarFilled") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 17.27f)
+                lineTo(18.18f, 21f)
+                lineTo(16.54f, 13.97f)
+                lineTo(22f, 9.24f)
+                lineTo(14.81f, 8.63f)
+                lineTo(12f, 2f)
+                lineTo(9.19f, 8.63f)
+                lineTo(2f, 9.24f)
+                lineTo(7.46f, 13.97f)
+                lineTo(5.82f, 21f)
+                close()
+            }
+        }
+    }
+
+    val StarOutline: ImageVector by lazy {
+        icon("StarOutline") {
+            path(fill = SolidColor(Color.White), pathFillType = PathFillType.EvenOdd) {
+                moveTo(22f, 9.24f)
+                lineTo(14.81f, 8.62f)
+                lineTo(12f, 2f)
+                lineTo(9.19f, 8.63f)
+                lineTo(2f, 9.24f)
+                lineTo(7.46f, 13.97f)
+                lineTo(5.82f, 21f)
+                lineTo(12f, 17.27f)
+                lineTo(18.18f, 21f)
+                lineTo(16.55f, 13.97f)
+                lineTo(22f, 9.24f)
+                close()
+                moveTo(12f, 15.4f)
+                lineTo(8.24f, 17.67f)
+                lineTo(9.24f, 13.39f)
+                lineTo(5.92f, 10.51f)
+                lineTo(10.3f, 10.13f)
+                lineTo(12f, 6.1f)
+                lineTo(13.71f, 10.14f)
+                lineTo(18.09f, 10.52f)
+                lineTo(14.77f, 13.4f)
+                lineTo(15.77f, 17.68f)
+                lineTo(12f, 15.4f)
+                close()
+            }
+        }
+    }
+
+    val Edit: ImageVector by lazy {
+        icon("Edit") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(3f, 17.25f)
+                verticalLineTo(21f)
+                horizontalLineTo(6.75f)
+                lineTo(17.81f, 9.94f)
+                lineTo(14.06f, 6.19f)
+                lineTo(3f, 17.25f)
+                close()
+                moveTo(20.71f, 7.04f)
+                curveTo(21.1f, 6.65f, 21.1f, 6.02f, 20.71f, 5.63f)
+                lineTo(18.37f, 3.29f)
+                curveTo(17.98f, 2.9f, 17.35f, 2.9f, 16.96f, 3.29f)
+                lineTo(15.13f, 5.12f)
+                lineTo(18.88f, 8.87f)
+                lineTo(20.71f, 7.04f)
+                close()
+            }
+        }
+    }
+
+    val Add: ImageVector by lazy {
+        icon("Add") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(19f, 13f)
+                horizontalLineTo(13f)
+                verticalLineTo(19f)
+                horizontalLineTo(11f)
+                verticalLineTo(13f)
+                horizontalLineTo(5f)
+                verticalLineTo(11f)
+                horizontalLineTo(11f)
+                verticalLineTo(5f)
+                horizontalLineTo(13f)
+                verticalLineTo(11f)
+                horizontalLineTo(19f)
+                verticalLineTo(13f)
+                close()
+            }
+        }
+    }
+
     val Settings: ImageVector by lazy {
         icon("Settings") {
             path(fill = SolidColor(Color.White)) {

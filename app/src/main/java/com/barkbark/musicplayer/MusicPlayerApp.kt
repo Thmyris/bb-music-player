@@ -47,6 +47,13 @@ class MusicPlayerApp : Application() {
         super.onCreate()
         settingsStore = SettingsStore(this)
         libraryStore = LibraryStore(filesDir) { currentMusicStorage() }
+        runCatching {
+            MusicFolderManager.recoverInterruptedMove(
+                context = this,
+                settingsStore = settingsStore,
+                libraryStore = libraryStore,
+            )
+        }
         updateManager = UpdateManager(
             context = this,
             config = UpdateConfig(

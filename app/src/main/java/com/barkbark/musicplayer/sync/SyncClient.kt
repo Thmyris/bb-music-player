@@ -136,11 +136,12 @@ class SyncClient(
         return mode to RemoteManifest(tracks, playlists)
     }
 
-    fun triggerRemoteReplayGainScan(serverUrl: String, token: String): String {
+    fun triggerRemoteReplayGainScan(serverUrl: String, token: String, albumScan: Boolean = false): String {
         val base = normalizeBaseUrl(serverUrl)
-        val first = postJsonRaw("$base${ApiMode.JARVIS.prefix}/scan-replaygain", token)
+        val query = if (albumScan) "?mode=album" else "?mode=track"
+        val first = postJsonRaw("$base${ApiMode.JARVIS.prefix}/scan-replaygain$query", token)
         val result = if (first.first == 404) {
-            postJsonRaw("$base${ApiMode.LEGACY.prefix}/scan-replaygain", token)
+            postJsonRaw("$base${ApiMode.LEGACY.prefix}/scan-replaygain$query", token)
         } else {
             first
         }

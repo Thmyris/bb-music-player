@@ -263,17 +263,56 @@ class MusicLibrary:
                 "playlists": [p.to_manifest_dict() for p in self._playlists],
             }
 
-    def scan_missing_replaygain_sync(self) -> int:
-        """Synchronously scans all tracks missing ReplayGain and computes Album Gain per album/folder."""
+    def scan_missing_replaygain_sync(self, album_gain: bool = False) -> int:
+        """Synchronously scans tracks missing ReplayGain (track scan by default; optional album scan)."""
         with self._lock:
-            candidates = [
-                t for t in self._tracks if not (t.replaygain and t.replaygain.has_any_gain())
-            ]
+            if album_gain:
+                albums_needing = {
+                    (t.album.strip() or os.path.dirname(t.relative_path)).lower()
+                    for t in self._tracks
+                    if not (
+                        t.replaygain
+                        and t.replaygain.track_gain_db is not None
+                        and t.replaygain.album_gain_db is not None
+                    )
+                }
+                candidates = [
+                    t
+                    for t in self._tracks
+                    if (
+                        ((t.album.strip() or os.path.dirname(t.relative_path)).lower() in albums_needing)
+                        if (t.album.strip() or os.path.dirname(t.relative_path))
+                        else not (t.replaygain and t.replaygain.has_any_gain())
+                    )
+                ]
+            else:
+                candidates = [
+                    t for t in self._tracks if not (t.replaygain and t.replaygain.track_gain_db is not None)
+                ]
         scanned_tracks: List[Tuple[IndexedTrack, ReplayGainInfo]] = []
         for t in candidates:
             info = scan_track(t.abs_path)
             if info and info.has_any_gain():
                 scanned_tracks.append((t, info))
+
+        if not album_gain:
+            updated = 0
+            for t, info in scanned_tracks:
+                prev_ag = t.replaygain.album_gain_db if t.replaygain else None
+                prev_ap = t.replaygain.album_peak if t.replaygain else None
+                final_rg = ReplayGainInfo(
+                    track_gain_db=info.track_gain_db,
+                    track_peak=info.track_peak,
+                    album_gain_db=prev_ag,
+                    album_peak=prev_ap,
+                    source=info.source,
+                )
+                self.rg_cache.put(t.relative_path, t.size, t.mtime, final_rg)
+                with self._lock:
+                    if t.id in self._tracks_by_id:
+                        self._tracks_by_id[t.id].replaygain = final_rg
+                updated += 1
+            return updated
 
         # Group by album (or parent folder) to compute Album Gain (energy-averaged) & Album Peak
         by_album: Dict[str, List[Tuple[IndexedTrack, ReplayGainInfo]]] = {}
@@ -283,24 +322,24 @@ class MusicLibrary:
 
         updated = 0
         for key, items in by_album.items():
-            album_gain = None
-            album_peak = None
+            computed_ag = None
+            computed_ap = None
             if key and len(items) > 1:
                 gains = [it[1].track_gain_db for it in items if it[1].track_gain_db is not None]
                 peaks = [it[1].track_peak for it in items if it[1].track_peak is not None]
                 if gains:
                     # Energy-domain mean of track loudness -> album loudness
                     mean_lin = sum(10.0 ** (-g / 10.0) for g in gains) / len(gains)
-                    album_gain = round(-10.0 * math.log10(max(mean_lin, 1e-12)), 2)
+                    computed_ag = round(-10.0 * math.log10(max(mean_lin, 1e-12)), 2)
                 if peaks:
-                    album_peak = max(peaks)
+                    computed_ap = max(peaks)
 
             for t, info in items:
                 final_rg = ReplayGainInfo(
                     track_gain_db=info.track_gain_db,
                     track_peak=info.track_peak,
-                    album_gain_db=album_gain if album_gain is not None else info.track_gain_db,
-                    album_peak=album_peak if album_peak is not None else info.track_peak,
+                    album_gain_db=computed_ag if computed_ag is not None else info.track_gain_db,
+                    album_peak=computed_ap if computed_ap is not None else info.track_peak,
                     source=info.source,
                 )
                 self.rg_cache.put(t.relative_path, t.size, t.mtime, final_rg)
@@ -310,7 +349,7 @@ class MusicLibrary:
                 updated += 1
         return updated
 
-    def start_background_scan(self) -> str:
+    def start_background_scan(self, album_gain: bool = False) -> str:
         with self._lock:
             if self._scanning:
                 return "ReplayGain scan already running"
@@ -319,7 +358,7 @@ class MusicLibrary:
         def worker() -> None:
             try:
                 self.refresh()
-                self.scan_missing_replaygain_sync()
+                self.scan_missing_replaygain_sync(album_gain=album_gain)
             finally:
                 with self._lock:
                     self._scanning = False
@@ -327,4 +366,5 @@ class MusicLibrary:
         t = threading.Thread(target=worker, daemon=True, name="rg-scanner")
         self._scan_thread = t
         t.start()
-        return "ReplayGain scan started"
+        mode_label = "album + track" if album_gain else "track"
+        return f"ReplayGain {mode_label} scan started"

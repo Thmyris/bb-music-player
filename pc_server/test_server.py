@@ -140,8 +140,18 @@ class TestPcSyncServer(unittest.TestCase):
         self.assertEqual(health["track_count"], 2)
         self.assertEqual(health["playlist_count"], 2)  # Chill.m3u8 + RoadTrip folder
 
-        # 3. Run PC ReplayGain scan synchronously and verify both Track & Album gain populate
-        scanned = self.library.scan_missing_replaygain_sync()
+        # 3a. Default ReplayGain scan is Track scan only (track_gain_db populated, album_gain_db omitted)
+        scanned_track_only = self.library.scan_missing_replaygain_sync()
+        self.assertEqual(scanned_track_only, 2)
+        with self._request("/api/manifest", token=self.token) as resp:
+            manifest_track = json.loads(resp.read().decode("utf-8"))
+        for tr in manifest_track["tracks"]:
+            self.assertIn("replaygain", tr)
+            self.assertIsNotNone(tr["replaygain"]["track_gain_db"])
+            self.assertNotIn("album_gain_db", tr["replaygain"])
+
+        # 3b. Opt-in Album scan computes Album Gain & Album Peak across the album
+        scanned = self.library.scan_missing_replaygain_sync(album_gain=True)
         self.assertEqual(scanned, 2)
 
         with self._request("/api/manifest", token=self.token) as resp:

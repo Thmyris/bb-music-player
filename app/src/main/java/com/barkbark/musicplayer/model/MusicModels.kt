@@ -67,6 +67,7 @@ data class ReplayGainSettings(
     val preampWithRgDb: Float = 0f,
     val preampWithoutRgDb: Float = -4f,
     val preventClipping: Boolean = true,
+    val scanAlbumGain: Boolean = false,
 )
 
 data class PlayerSettings(
@@ -80,7 +81,13 @@ data class PlayerSettings(
     val appVolume: Float = 1.0f,
     val replayGain: ReplayGainSettings = ReplayGainSettings(),
     val musicFolderUri: String = "",
-)
+    val lastStarPlaylistId: String = DEFAULT_FAVS_PLAYLIST_ID,
+) {
+    companion object {
+        const val DEFAULT_FAVS_PLAYLIST_ID = "user_favs"
+        const val DEFAULT_FAVS_PLAYLIST_NAME = "Favorites"
+    }
+}
 
 data class Track(
     val id: String,
@@ -127,21 +134,24 @@ data class Playlist(
     val id: String,
     val name: String,
     val trackIds: List<String>,
+    val isUserPlaylist: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
         put("track_ids", JSONArray(trackIds))
+        if (isUserPlaylist) put("is_user", true)
     }
 
     companion object {
-        fun fromJson(obj: JSONObject): Playlist {
+        fun fromJson(obj: JSONObject, forceUser: Boolean = false): Playlist {
             val arr = obj.optJSONArray("track_ids") ?: JSONArray()
             val ids = List(arr.length()) { arr.getString(it) }
             return Playlist(
                 id = obj.getString("id"),
                 name = obj.optString("name", "Playlist"),
                 trackIds = ids,
+                isUserPlaylist = forceUser || obj.optBoolean("is_user", false),
             )
         }
     }
@@ -150,17 +160,43 @@ data class Playlist(
 data class LibrarySnapshot(
     val tracks: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
+    val userPlaylists: List<Playlist> = emptyList(),
     val lastSyncEpochMs: Long = 0L,
 ) {
     val trackById: Map<String, Track> = tracks.associateBy { it.id }
 
+    val starredTrackIds: Set<String> = buildSet {
+        for (pl in userPlaylists) {
+            for (tid in pl.trackIds) {
+                if (tid in trackById) add(tid)
+            }
+        }
+    }
+
+    val allPlaylists: List<Playlist> = userPlaylists.map { pl ->
+        pl.copy(trackIds = pl.trackIds.filter { it in trackById })
+    } + playlists
+
+    fun isTrackStarred(trackId: String): Boolean = trackId in starredTrackIds
+
+    fun userPlaylistIdsContaining(trackId: String): Set<String> =
+        userPlaylists.filter { trackId in it.trackIds }.mapTo(LinkedHashSet()) { it.id }
+
     fun tracksForPlaylist(playlistId: String?): List<Track> {
         if (playlistId == null || playlistId == ALL_TRACKS_PLAYLIST_ID) return tracks
+        if (playlistId == STARRED_TRACKS_PLAYLIST_ID) {
+            return tracks.filter { it.id in starredTrackIds }
+        }
+        val userPl = userPlaylists.firstOrNull { it.id == playlistId }
+        if (userPl != null) {
+            return userPl.trackIds.mapNotNull { trackById[it] }
+        }
         val pl = playlists.firstOrNull { it.id == playlistId } ?: return tracks
         return pl.trackIds.mapNotNull { trackById[it] }
     }
 
     companion object {
         const val ALL_TRACKS_PLAYLIST_ID = "__all__"
+        const val STARRED_TRACKS_PLAYLIST_ID = "__starred__"
     }
 }

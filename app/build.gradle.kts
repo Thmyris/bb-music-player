@@ -1,7 +1,19 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+val sharedBarkBarkKeystore: File? = sequenceOf(
+    localProps.getProperty("barkbark.keystore")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File),
+    System.getenv("BARKBARK_KEYSTORE")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File),
+    rootProject.projectDir.parentFile?.resolve("debug.keystore"),
+).firstOrNull { it != null && it.isFile }
 
 android {
     namespace = "com.barkbark.musicplayer"
@@ -19,6 +31,17 @@ android {
         versionCode = versionName!!.split(".").let { it[0].toInt() * 1000 + it[1].toInt() }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            if (sharedBarkBarkKeystore != null) {
+                storeFile = sharedBarkBarkKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -27,7 +50,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Signed with this PC's debug key so the APK installs cleanly without a separate keystore.
+            // Signed with the shared BarkBark keystore so updates & Play Protect lineage stay consistent.
             signingConfig = signingConfigs.getByName("debug")
         }
     }

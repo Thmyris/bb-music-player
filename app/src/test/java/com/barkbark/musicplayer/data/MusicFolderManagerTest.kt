@@ -261,4 +261,81 @@ class MusicFolderManagerTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun moveMusicFolderRecoversFallbackOnMidMoveIoFailureAndInterruptedJournal() {
+        val storeRoot = tmp.newFolder("store_fallback")
+        val srcDir = File(storeRoot, "music").apply { mkdirs() }
+        val destDir = tmp.newFolder("dest_fallback")
+
+        val f1 = File(srcDir, "track1.mp3").apply { writeBytes("AAA-111".toByteArray()) }
+        val f2 = File(srcDir, "track2.mp3").apply { writeBytes("BBB-222".toByteArray()) }
+        val preExistingDiff = File(destDir, "track1.mp3").apply { writeBytes("USER-PREEXISTING-DIFFERENT-SIZE".toByteArray()) }
+
+        val store = LibraryStore(storeRoot)
+        store.saveLibrary(
+            tracks = listOf(
+                Track("t1", "T1", "", "", "track1.mp3", f1.absolutePath, f1.length(), 1.0),
+                Track("t2", "T2", "", "", "track2.mp3", f2.absolutePath, f2.length(), 2.0),
+            ),
+            playlists = emptyList(),
+            syncEpochMs = 10L,
+        )
+
+        val srcBackend = FileDirectoryBackend(srcDir, isDefault = true)
+        val realDest = FileDirectoryBackend(destDir, isDefault = false)
+        var writes = 0
+        val failingDest = object : MusicStorageBackend by realDest {
+            override fun writeFile(relativePath: String, writer: (java.io.OutputStream) -> Unit): StoredFile {
+                writes++
+                if (writes == 2) {
+                    throw java.io.IOException("No space left on device")
+                }
+                return realDest.writeFile(relativePath, writer)
+            }
+        }
+
+        // 1. Mid-move disk full failure on 2nd file: rolls back 1st copied file, preserves pre-existing dest file & source files
+        try {
+            MusicFolderManager.moveMusicFolder(
+                sourceBackend = srcBackend,
+                destBackend = failingDest,
+                libraryStore = store,
+                sourceUri = "",
+                destUri = destDir.absolutePath,
+            )
+            fail("Expected FolderOperationException on mid-move write failure")
+        } catch (e: MusicFolderManager.FolderOperationException) {
+            assertTrue(e.message!!.contains("Kept original music folder"))
+        }
+
+        assertTrue("Original track1 preserved", f1.isFile)
+        assertTrue("Original track2 preserved", f2.isFile)
+        assertTrue("Pre-existing different destination file never overwritten or deleted", preExistingDiff.isFile)
+        assertEquals("USER-PREEXISTING-DIFFERENT-SIZE", preExistingDiff.readText())
+        assertEquals("Only pre-existing file remains in destination", 1, realDest.listAllFiles().size)
+        assertEquals(f1.absolutePath, store.current.trackById["t1"]?.localPath)
+
+        // 2. Simulate OS process kill mid-move during COPYING phase -> recoverInterruptedMove cleans partial dest file
+        val orphanPartial = File(destDir, "partial_orphan.mp3").apply { writeBytes("PARTIAL".toByteArray()) }
+        File(storeRoot, "move_journal.json").writeText(
+            JSONObject()
+                .put("phase", "COPYING")
+                .put("source_uri", "")
+                .put("dest_uri", destDir.absolutePath)
+                .put("created_dest_locations", JSONArray().put(orphanPartial.absolutePath))
+                .put("source_locations", JSONArray().put(f1.absolutePath))
+                .toString(),
+        )
+        val msg = MusicFolderManager.recoverInterruptedMove(
+            context = null,
+            settingsStore = null,
+            libraryStore = store,
+        )
+        assertTrue(msg != null && msg.contains("Recovered"))
+        assertFalse("Partial orphan cleaned on startup recovery", orphanPartial.exists())
+        assertTrue("Pre-existing file still untouched", preExistingDiff.isFile)
+        assertTrue("Original track1 still untouched", f1.isFile)
+        assertFalse("Journal deleted after recovery", File(storeRoot, "move_journal.json").exists())
+    }
 }

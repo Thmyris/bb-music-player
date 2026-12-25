@@ -36,8 +36,11 @@ class SettingsStore(context: Context) {
             preampWithRgDb = prefs.getFloat(KEY_RG_PREAMP_WITH, 0f).coerceIn(-15f, 15f),
             preampWithoutRgDb = prefs.getFloat(KEY_RG_PREAMP_WITHOUT, -4f).coerceIn(-15f, 15f),
             preventClipping = prefs.getBoolean(KEY_RG_PREVENT_CLIPPING, true),
+            scanAlbumGain = prefs.getBoolean(KEY_RG_SCAN_ALBUM_GAIN, false),
         ),
         musicFolderUri = prefs.getString(KEY_MUSIC_FOLDER_URI, "") ?: "",
+        lastStarPlaylistId = (prefs.getString(KEY_LAST_STAR_PLAYLIST_ID, PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID) ?: "")
+            .ifBlank { PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID },
     )
 
     fun update(transform: (PlayerSettings) -> PlayerSettings) {
@@ -56,7 +59,12 @@ class SettingsStore(context: Context) {
             putFloat(KEY_RG_PREAMP_WITH, next.replayGain.preampWithRgDb.coerceIn(-15f, 15f))
             putFloat(KEY_RG_PREAMP_WITHOUT, next.replayGain.preampWithoutRgDb.coerceIn(-15f, 15f))
             putBoolean(KEY_RG_PREVENT_CLIPPING, next.replayGain.preventClipping)
+            putBoolean(KEY_RG_SCAN_ALBUM_GAIN, next.replayGain.scanAlbumGain)
             putString(KEY_MUSIC_FOLDER_URI, next.musicFolderUri.trim())
+            putString(
+                KEY_LAST_STAR_PLAYLIST_ID,
+                next.lastStarPlaylistId.trim().ifBlank { PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID },
+            )
         }
     }
 
@@ -95,5 +103,7 @@ class SettingsStore(context: Context) {
         private const val KEY_SHUFFLE = "shuffle"
         private const val KEY_REPEAT_MODE = "repeat_mode"
         private const val KEY_MUSIC_FOLDER_URI = "music_folder_uri"
+        private const val KEY_RG_SCAN_ALBUM_GAIN = "rg_scan_album_gain"
+        private const val KEY_LAST_STAR_PLAYLIST_ID = "last_star_playlist_id"
     }
 }

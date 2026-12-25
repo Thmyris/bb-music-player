@@ -187,19 +187,38 @@ object AndroidReplayGainScanner {
     }
 
     /**
-     * Scans a list of tracks, grouping by album (or parent folder if album is blank) to compute
-     * both Track Gain/Peak and Album Gain/Peak.
+     * Scans a list of tracks for ReplayGain 2.0:
+     * - When [scanAlbumGain] is false (the default Track scan), computes per-track Gain & Peak only.
+     * - When [scanAlbumGain] is true (Album scan), groups tracks by album (or parent folder when
+     *   album is blank) and computes both Track Gain/Peak and combined Album Gain/Peak (rescanning
+     *   complete albums if any track in an album is missing Album Gain).
      */
     suspend fun scanTracks(
         tracks: List<Track>,
         forceRescan: Boolean = false,
+        scanAlbumGain: Boolean = false,
         context: Context? = null,
         onProgress: (ScanProgress) -> Unit = {},
     ): Map<String, ReplayGainInfo> = withContext(Dispatchers.IO) {
-        val candidates = if (forceRescan) {
-            tracks
-        } else {
-            tracks.filter { it.replayGain?.hasAnyGain() != true }
+        fun albumGroupKey(t: Track): String =
+            t.album.trim().ifBlank { t.relativePath.substringBeforeLast('/', "") }.lowercase()
+
+        val candidates = when {
+            forceRescan -> tracks
+            scanAlbumGain -> {
+                val albumsNeedingScan = tracks
+                    .filter { it.replayGain?.trackGainDb == null || it.replayGain.albumGainDb == null }
+                    .mapTo(HashSet()) { albumGroupKey(it) }
+                tracks.filter { t ->
+                    val key = albumGroupKey(t)
+                    if (key.isNotBlank()) {
+                        key in albumsNeedingScan
+                    } else {
+                        t.replayGain?.hasAnyGain() != true
+                    }
+                }
+            }
+            else -> tracks.filter { it.replayGain?.trackGainDb == null }
         }
         val analyses = LinkedHashMap<String, Pair<Track, EbuR128Analyzer.TrackAnalysis>>()
         candidates.forEachIndexed { index, track ->
@@ -212,12 +231,22 @@ object AndroidReplayGainScanner {
         }
         onProgress(ScanProgress(candidates.size, candidates.size, ""))
 
-        // Group by album (falling back to parent directory of relativePath) for Album Gain
-        val byAlbum = analyses.values.groupBy { (track, _) ->
-            track.album.trim().ifBlank {
-                track.relativePath.substringBeforeLast('/', "")
-            }.lowercase()
+        if (!scanAlbumGain) {
+            val results = LinkedHashMap<String, ReplayGainInfo>(analyses.size)
+            for ((track, analysis) in analyses.values) {
+                results[track.id] = ReplayGainInfo(
+                    trackGainDb = analysis.trackGainDb,
+                    trackPeak = analysis.trackPeak,
+                    albumGainDb = track.replayGain?.albumGainDb,
+                    albumPeak = track.replayGain?.albumPeak,
+                    source = "scanned-android",
+                )
+            }
+            return@withContext results
         }
+
+        // Group by album (falling back to parent directory of relativePath) for Album Gain
+        val byAlbum = analyses.values.groupBy { (track, _) -> albumGroupKey(track) }
 
         val results = LinkedHashMap<String, ReplayGainInfo>()
         for ((albumKey, group) in byAlbum) {

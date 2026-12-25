@@ -141,9 +141,10 @@ class PlaybackService : MediaLibraryService() {
         serviceScope.launch {
             app.libraryStore.library.collect {
                 applyReplayGainForCurrentTrack()
-                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.ROOT_ID, 2, null)
+                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.ROOT_ID, 3, null)
                 mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.NODE_ALL_TRACKS, it.tracks.size, null)
-                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.NODE_PLAYLISTS, it.playlists.size, null)
+                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.NODE_STARRED_TRACKS, it.starredTrackIds.size, null)
+                mediaLibrarySession?.notifyChildrenChanged(MediaTreeBuilder.NODE_PLAYLISTS, it.allPlaylists.size, null)
             }
         }
     }
@@ -294,7 +295,7 @@ class PlaybackService : MediaLibraryService() {
             // When Android Auto taps a single track from browse tree, expand to full queue so Next/Prev work.
             if (mediaItems.size == 1 && mediaItems[0].localConfiguration == null) {
                 val tappedId = mediaItems[0].mediaId
-                val matchingPlaylist = snap.playlists.firstOrNull { tappedId in it.trackIds }
+                val matchingPlaylist = snap.allPlaylists.firstOrNull { tappedId in it.trackIds }
                 val queueTracks = if (matchingPlaylist != null) {
                     app.settingsStore.lastPlaylistId = matchingPlaylist.id
                     snap.tracksForPlaylist(matchingPlaylist.id)

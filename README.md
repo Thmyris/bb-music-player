@@ -8,14 +8,14 @@ A lightweight, focused BarkBark Suite Android music player with passive Tailscal
 
 ## Features
 
-- **Core playback:** Play/Pause, Next, Previous, Seek bar, Shuffle, Repeat (Off / All / One), and Playlists.
+- **Core playback & starred playlists:** Play/Pause, Next, Previous, Seek bar, Shuffle, Repeat (Off / All / One), **★ Starred** filter, and YouTube-style quick-star playlists (tap star to add to latest used playlist / **Favorites**, hold star to pick, create, or rename playlists).
 - **Independent in-app volume slider:** Adjust playback volume inside the app independently from Android's system media volume.
 - **ReplayGain 2.0 (EBU R128 @ -18 LUFS):**
   - Real-time ExoPlayer PCM `AudioProcessor` with `Off`, `Track`, `Album`, and `Auto` (Album sequentially / Track on shuffle) modes, separate preamps for tagged vs. untagged tracks, and peak clipping prevention.
   - Parses embedded tags from FLAC, Ogg Vorbis, Opus (`R128_*_GAIN` with +5 dB offset), MP3 (ID3v2 `TXXX`/`RVA2` & APEv2), and MP4/M4A.
-  - Built-in **on-device** EBU R128 scanner (`MediaCodec` + ITU-R BS.1770-4) and **PC-side** scanner (`ffmpeg ebur128` with pure-Python WAV fallback).
+  - Built-in **on-device** EBU R128 scanner (`MediaCodec` + ITU-R BS.1770-4) and **PC-side** scanner (`ffmpeg ebur128` with pure-Python WAV fallback) — **Track scan** by default with an optional **Album scan** mode.
 - **Passive Tailscale / LAN PC sync:** Background WorkManager differential sync pulls new/changed tracks and `.m3u`/`.m3u8` + folder playlists from your PC server for offline playback.
-- **Custom & movable music folder:** Choose any phone or SD-card folder for your music library, or move your current music folder (with all music inside) to a new location while preserving playlists and ReplayGain metadata.
+- **Custom & movable music folder:** Displays the exact download location in-app, lets you choose any phone or SD-card folder, or moves your current music folder (with all music inside and automatic rollback/recovery fallback if interrupted) to a new location while preserving playlists and ReplayGain metadata.
 - **Android Auto & Media Notification:** Powered by Jetpack Media3 `MediaLibraryService` for system media notifications, lockscreen controls, and Android Auto browsing/playback.
 - **Bluetooth Auto-Play:** Automatically resumes playback when a Bluetooth audio device connects (with optional comma-separated device name filter).
 - **BarkBark Self-Updater:** In-app update checks from GitHub Releases (supports both public and private repos via guided read-only token setup in Settings).
