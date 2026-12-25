@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.17)
+## v0.18 (2026-12-26)
 
 - **Pinned player transport controls:** pinned the seek bar, Play/Pause/Prev/Next/Shuffle/Repeat buttons, and volume slider to the bottom of the **Player** tab so long track titles or status messages never shift the playback controls.
 
