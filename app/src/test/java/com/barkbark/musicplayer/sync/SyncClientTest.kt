@@ -345,4 +345,88 @@ class SyncClientTest {
             jarvis.stop(0)
         }
     }
+
+    @Test
+    fun syncUpdatesChangedTagsAndReplayGainWithoutRedownloading() {
+        var title = "Original Title"
+        var artist = "Original Artist"
+        var album = "Original Album"
+        var trackGain = -4.0
+        var downloads = 0
+
+        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        srv.createContext("/api/manifest") { ex ->
+            val tracks = JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("id", "tag1")
+                        put("title", title)
+                        put("artist", artist)
+                        put("album", album)
+                        put("relative_path", "tag1.mp3")
+                        put("size", track1Bytes.size)
+                        put("mtime", 1700000100.0)
+                        put("duration_ms", 123000L)
+                        put(
+                            "replaygain",
+                            JSONObject().apply {
+                                put("track_gain_db", trackGain)
+                                put("track_peak", 0.91)
+                                put("source", "ffmpeg-ebur128")
+                            },
+                        )
+                    },
+                )
+            }
+            val body = JSONObject().apply {
+                put("tracks", tracks)
+                put("playlists", JSONArray())
+            }.toString().toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        srv.createContext("/api/file/") { ex ->
+            downloads++
+            ex.sendResponseHeaders(200, track1Bytes.size.toLong())
+            ex.responseBody.use { it.write(track1Bytes) }
+        }
+        srv.start()
+        try {
+            val url = "http://127.0.0.1:${srv.address.port}"
+            val store = LibraryStore(tmp.newFolder("tag_sync_lib"))
+            val client = SyncClient()
+
+            val r1 = client.syncNow(url, "", store)
+            assertEquals(1, r1.downloaded)
+            assertEquals(0, r1.tagsUpdated)
+            assertEquals(1, downloads)
+
+            // Change tags & ReplayGain only (file size and mtime unchanged)
+            title = "Updated Title"
+            artist = "Updated Artist"
+            album = "Updated Album"
+            trackGain = -7.5
+
+            val r2 = client.syncNow(url, "", store)
+            assertEquals(0, r2.downloaded)
+            assertEquals(1, r2.tagsUpdated)
+            assertEquals(0, r2.skippedUpToDate)
+            assertEquals(1, downloads)
+
+            val updated = store.current.trackById["tag1"]
+            assertNotNull(updated)
+            assertEquals("Updated Title", updated!!.title)
+            assertEquals("Updated Artist", updated.artist)
+            assertEquals("Updated Album", updated.album)
+            assertEquals(-7.5f, updated.replayGain!!.trackGainDb!!, 0.01f)
+
+            // Subsequent sync with no changes reports up to date
+            val r3 = client.syncNow(url, "", store)
+            assertEquals(0, r3.downloaded)
+            assertEquals(0, r3.tagsUpdated)
+            assertEquals(1, r3.skippedUpToDate)
+        } finally {
+            srv.stop(0)
+        }
+    }
 }

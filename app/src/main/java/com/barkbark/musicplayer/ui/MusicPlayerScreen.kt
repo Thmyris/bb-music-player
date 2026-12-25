@@ -254,7 +254,12 @@ fun BarkBarkMusicRoot(
                     }
                 }
                 val destLabel = app.currentMusicStorage().displayPath
-                syncStatus = "Synced ${res.totalTracks} tracks (${res.downloaded} new, ${res.skippedUpToDate} up to date) \u2192 $destLabel"
+                val summaryParts = buildList {
+                    add("${res.downloaded} new")
+                    if (res.tagsUpdated > 0) add("${res.tagsUpdated} tags updated")
+                    add("${res.skippedUpToDate} up to date")
+                }.joinToString(", ")
+                syncStatus = "Synced ${res.totalTracks} tracks ($summaryParts) \u2192 $destLabel"
             } catch (e: Exception) {
                 syncStatus = "Sync failed: ${e.message}"
             } finally {
@@ -902,9 +907,9 @@ private fun JarvisDeleteConfirmDialog(
     onConfirmYes: () -> Unit,
     onDismissNo: () -> Unit,
 ) {
-    var remainingTenths by remember(track.id) { mutableIntStateOf(20) }
+    var remainingTenths by remember(track.id) { mutableIntStateOf(30) }
     LaunchedEffect(track.id) {
-        remainingTenths = 20
+        remainingTenths = 30
         while (remainingTenths > 0) {
             delay(100L)
             remainingTenths--
@@ -937,29 +942,39 @@ private fun JarvisDeleteConfirmDialog(
                 )
             }
         },
-        dismissButton = {
-            OutlinedButton(
-                onClick = onDismissNo,
-                enabled = !busy,
-            ) {
-                Text("No")
-            }
-        },
         confirmButton = {
-            Button(
-                onClick = onConfirmYes,
-                enabled = cooldownReady && !busy,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = BarkBarkColors.Error,
-                    contentColor = Color.White,
-                ),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val label = when {
-                    busy -> "Deleting\u2026"
-                    !cooldownReady -> "Yes (${secondsCeil}s)"
-                    else -> "Yes"
+                OutlinedButton(
+                    onClick = onDismissNo,
+                    enabled = !busy,
+                ) {
+                    Text("No")
                 }
-                Text(label)
+                Button(
+                    onClick = onConfirmYes,
+                    enabled = cooldownReady && !busy,
+                    modifier = Modifier.width(116.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BarkBarkColors.Error,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    val label = when {
+                        busy -> "Deleting\u2026"
+                        !cooldownReady -> "Yes (${secondsCeil}s)"
+                        else -> "Yes"
+                    }
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
             }
         },
     )

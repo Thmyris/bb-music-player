@@ -74,6 +74,7 @@ class SyncClient(
         val deletedOrphans: Int,
         val totalTracks: Int,
         val totalPlaylists: Int,
+        val tagsUpdated: Int = 0,
     )
 
     class SyncException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -239,6 +240,7 @@ class SyncClient(
         }
 
         var downloadedCount = 0
+        val downloadedIds = HashSet<String>(toDownload.size)
         for ((idx, pair) in toDownload.withIndex()) {
             if (cancelled()) throw SyncException("Sync cancelled.")
             val (rt, targetRelPath) = pair
@@ -252,13 +254,15 @@ class SyncClient(
                 cancelled = cancelled,
             )
             resolvedStoredByTrackId[rt.id] = stored
+            downloadedIds.add(rt.id)
             downloadedCount++
         }
         onProgress(SyncProgress(toDownload.size, toDownload.size, ""))
 
-        // Build final track list with merged ReplayGain metadata
+        // Build final track list with merged ReplayGain metadata and detect tag/RG-only updates
         val localTracks = ArrayList<Track>(manifest.tracks.size)
         val expectedLocations = HashSet<String>(manifest.tracks.size)
+        var tagsUpdatedCount = 0
 
         for (rt in manifest.tracks) {
             val stored = resolvedStoredByTrackId[rt.id] ?: continue
@@ -269,28 +273,34 @@ class SyncClient(
             } else {
                 null
             }
+            val overrideRg = if (rt.id in downloadedIds) null else localOverrides[rt.id]
             val mergedRg = rt.replayGain
                 ?.mergeWith(localTagRg)
-                ?.mergeWith(localOverrides[rt.id])
-                ?: localTagRg?.mergeWith(localOverrides[rt.id])
-                ?: localOverrides[rt.id]
+                ?.mergeWith(overrideRg)
+                ?: localTagRg?.mergeWith(overrideRg)
+                ?: overrideRg
 
-            localTracks.add(
-                Track(
-                    id = rt.id,
-                    title = rt.title.ifBlank {
-                        rt.relativePath.substringAfterLast('/').substringBeforeLast('.')
-                    },
-                    artist = rt.artist,
-                    album = rt.album,
-                    relativePath = rt.relativePath,
-                    localPath = stored.location,
-                    size = stored.size,
-                    mtime = rt.mtime,
-                    durationMs = rt.durationMs,
-                    replayGain = mergedRg,
-                ),
+            val nextTrack = Track(
+                id = rt.id,
+                title = rt.title.ifBlank {
+                    rt.relativePath.substringAfterLast('/').substringBeforeLast('.')
+                },
+                artist = rt.artist,
+                album = rt.album,
+                relativePath = rt.relativePath,
+                localPath = stored.location,
+                size = stored.size,
+                mtime = rt.mtime,
+                durationMs = rt.durationMs,
+                replayGain = mergedRg,
             )
+            if (rt.id !in downloadedIds) {
+                val prev = existingById[rt.id]
+                if (prev != null && hasTagsOrReplayGainChanged(prev, nextTrack)) {
+                    tagsUpdatedCount++
+                }
+            }
+            localTracks.add(nextTrack)
         }
 
         // Remove orphaned audio files no longer in server manifest.
@@ -316,11 +326,39 @@ class SyncClient(
 
         return SyncResult(
             downloaded = downloadedCount,
-            skippedUpToDate = manifest.tracks.size - toDownload.size,
+            skippedUpToDate = (manifest.tracks.size - toDownload.size - tagsUpdatedCount).coerceAtLeast(0),
             deletedOrphans = deletedOrphans,
             totalTracks = localTracks.size,
             totalPlaylists = filteredPlaylists.size,
+            tagsUpdated = tagsUpdatedCount,
         )
+    }
+
+    private fun hasTagsOrReplayGainChanged(prev: Track, next: Track): Boolean {
+        if (prev.title != next.title ||
+            prev.artist != next.artist ||
+            prev.album != next.album ||
+            prev.durationMs != next.durationMs ||
+            prev.relativePath != next.relativePath
+        ) {
+            return true
+        }
+        return !replayGainEquals(prev.replayGain, next.replayGain)
+    }
+
+    private fun replayGainEquals(a: ReplayGainInfo?, b: ReplayGainInfo?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null) return false
+        return floatApproxEquals(a.trackGainDb, b.trackGainDb) &&
+            floatApproxEquals(a.trackPeak, b.trackPeak) &&
+            floatApproxEquals(a.albumGainDb, b.albumGainDb) &&
+            floatApproxEquals(a.albumPeak, b.albumPeak)
+    }
+
+    private fun floatApproxEquals(a: Float?, b: Float?): Boolean {
+        if (a == null && b == null) return true
+        if (a == null || b == null) return false
+        return abs(a - b) < 1e-4f
     }
 
     private fun downloadTrackToStorage(

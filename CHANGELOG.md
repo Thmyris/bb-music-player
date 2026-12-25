@@ -2,6 +2,11 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.16)
+
+- **3-second delete cooldown with fixed-width Yes and left-aligned No:** updated the PC delete confirmation dialog to a 3-second countdown, moved **No** to the far left opposite **Yes**, and locked the **Yes** button width so only its centered label changes during the countdown.
+- **Tag & ReplayGain metadata sync:** sync now detects and applies changed track tags (title, artist, album, duration) and ReplayGain values from the PC server without re-downloading unchanged audio files, and reports how many tracks had their tags updated.
+
 ## v0.16 (2026-12-25)
 
 - **Clearer Music Folder selector:** replaced the four separate folder buttons (`Choose Folder`, `Move Music…`, `Use Default`, `Move to Default`) with one **Change Music Folder…** dialog where every option states in plain words whether it **moves your current songs** or **opens another folder without moving files** (including hiding your music back inside private app storage).
