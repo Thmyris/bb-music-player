@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 36
         // The one place the version is written: major.minor, released as GitHub tag v<version>.
-        versionName = "0.10"
+        versionName = "0.11"
         // Android installs an update only over a lower versionCode: 0.10 -> 10, 1.02 -> 1002.
         versionCode = versionName!!.split(".").let { it[0].toInt() * 1000 + it[1].toInt() }
     }
