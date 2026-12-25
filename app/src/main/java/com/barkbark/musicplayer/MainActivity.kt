@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        controller.ensureConnected()
         app.updateManager.onAppVisible()
     }
 

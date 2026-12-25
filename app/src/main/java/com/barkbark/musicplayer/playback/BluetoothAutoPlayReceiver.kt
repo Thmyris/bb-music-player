@@ -12,6 +12,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.barkbark.musicplayer.MusicPlayerApp
+import com.barkbark.musicplayer.data.LibraryStore
 import com.barkbark.musicplayer.data.SettingsStore
 
 /**
@@ -67,6 +69,11 @@ class BluetoothAutoPlayReceiver : BroadcastReceiver() {
         ) {
             return
         }
+
+        val hasTracks = (context.applicationContext as? MusicPlayerApp)?.libraryStore?.current?.tracks?.isNotEmpty()
+            ?: LibraryStore(context.filesDir).current.tracks.isNotEmpty()
+        if (!hasTracks) return
+
         lastTriggerElapsedMs = now
 
         val svcIntent = Intent(context, PlaybackService::class.java).apply {

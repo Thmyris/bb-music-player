@@ -1,10 +1,12 @@
 package com.barkbark.musicplayer.replaygain
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import com.barkbark.musicplayer.model.ReplayGainInfo
 import com.barkbark.musicplayer.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -48,6 +50,9 @@ object AndroidReplayGainScanner {
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext null
             var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            if (sampleRate < 8000 || channels !in 1..8) return@withContext null
+            format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
             var analyzer = EbuR128Analyzer(sampleRate, channels)
 
             codec = MediaCodec.createDecoderByType(mime)
@@ -57,7 +62,9 @@ object AndroidReplayGainScanner {
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var emptyPollsAfterEos = 0
             var shortScratch = ShortArray(8192)
+            var floatScratch = FloatArray(4096)
 
             while (!outputDone) {
                 coroutineContext.ensureActive()
@@ -84,16 +91,27 @@ object AndroidReplayGainScanner {
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
                 when {
                     outIdx >= 0 -> {
+                        emptyPollsAfterEos = 0
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val pcmShorts = bufferInfo.size / 2
-                            if (shortScratch.size < pcmShorts) {
-                                shortScratch = ShortArray(pcmShorts)
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                            if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                val pcmFloats = bufferInfo.size / 4
+                                if (floatScratch.size < pcmFloats) {
+                                    floatScratch = FloatArray(pcmFloats)
+                                }
+                                outBuf.asFloatBuffer().get(floatScratch, 0, pcmFloats)
+                                analyzer.processFloat(floatScratch, pcmFloats)
+                            } else {
+                                val pcmShorts = bufferInfo.size / 2
+                                if (shortScratch.size < pcmShorts) {
+                                    shortScratch = ShortArray(pcmShorts)
+                                }
+                                outBuf.asShortBuffer().get(shortScratch, 0, pcmShorts)
+                                analyzer.processPcm16(shortScratch, pcmShorts)
                             }
-                            outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shortScratch, 0, pcmShorts)
-                            analyzer.processPcm16(shortScratch, pcmShorts)
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -101,18 +119,35 @@ object AndroidReplayGainScanner {
                         }
                     }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        emptyPollsAfterEos = 0
                         val newFmt = codec.outputFormat
-                        val newRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        val newCh = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        if (newRate != sampleRate || newCh != channels) {
+                        val newRate = if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        } else sampleRate
+                        val newCh = if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        } else channels
+                        pcmEncoding = if (newFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            newFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        } else AudioFormat.ENCODING_PCM_16BIT
+                        if ((newRate != sampleRate || newCh != channels) && newRate >= 8000 && newCh in 1..8) {
                             sampleRate = newRate
                             channels = newCh
                             analyzer = EbuR128Analyzer(sampleRate, channels)
                         }
                     }
+                    else -> {
+                        if (inputDone && ++emptyPollsAfterEos > 200) {
+                            outputDone = true
+                        }
+                    }
                 }
             }
             analyzer.finish()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         } finally {
             try {
                 codec?.stop()

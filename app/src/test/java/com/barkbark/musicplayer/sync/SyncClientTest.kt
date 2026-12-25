@@ -193,6 +193,10 @@ class SyncClientTest {
         assertEquals("https://pc.tailnet.ts.net", client.normalizeBaseUrl("https://pc.tailnet.ts.net/"))
         assertNotNull(SyncClient.safeLocalFileName("abc123", "dir/My Song.FLAC"))
         assertEquals("abc123.flac", SyncClient.safeLocalFileName("abc123", "dir/My Song.FLAC"))
+        assertEquals("abc123.audio", SyncClient.safeLocalFileName("abc123", "Albums/2026.01 Live/Track01"))
+        val longA = SyncClient.safeLocalFileName("very_long_shared_prefix_0123456789_track_A", "song.mp3")
+        val longB = SyncClient.safeLocalFileName("very_long_shared_prefix_0123456789_track_B", "song.mp3")
+        assertFalse(longA == longB)
     }
 
     @Test

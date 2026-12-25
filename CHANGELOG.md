@@ -2,6 +2,11 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.11)
+
+- **Fixed startup crash in release APK:** preserved Room, AndroidX Startup, and WorkManager constructors under R8 minification so `WorkDatabase_Impl` and `SyncWorker` initialize cleanly on launch.
+- **Hardened playback, ReplayGain, sync, and Bluetooth edge cases:** added 24-bit and 32-bit PCM support in `ReplayGainAudioProcessor`, main-thread `MediaController` reconnection and UI progress updates, empty-library foreground-service protection for Bluetooth auto-play, Android Auto pagination overflow protection, and fault-tolerant on-device ReplayGain scanning.
+
 ## v0.11 (2026-12-25)
 
 - **Direct BarkBark Jarvis sync over Tailscale Serve:** enter your BarkBark Jarvis Tailscale address (e.g. `pc-name.tailnet.ts.net`, no sync token needed) to auto-connect to Jarvis's `/v1/music/*` file-hosting endpoints for differential music & playlist sync and PC-side ReplayGain scanning, while keeping automatic fallback to the standalone `pc_server/server.py` (`/api/*`).

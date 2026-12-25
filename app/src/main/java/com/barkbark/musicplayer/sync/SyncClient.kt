@@ -12,6 +12,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
 import kotlin.math.abs
 
 /**
@@ -191,7 +193,8 @@ class SyncClient(
             if (cancelled()) throw SyncException("Sync cancelled.")
             val (rt, destFile) = pair
             onProgress(SyncProgress(idx, toDownload.size, rt.title.ifBlank { rt.relativePath }))
-            downloadTrack("$base${mode.prefix}/file/${rt.id}", token, destFile, cancelled)
+            val encodedId = URLEncoder.encode(rt.id, "UTF-8").replace("+", "%20")
+            downloadTrack("$base${mode.prefix}/file/$encodedId", token, destFile, cancelled)
             downloadedCount++
         }
         onProgress(SyncProgress(toDownload.size, toDownload.size, ""))
@@ -394,12 +397,25 @@ class SyncClient(
 
     companion object {
         fun safeLocalFileName(trackId: String, relativePath: String): String {
-            val ext = relativePath.substringAfterLast('.', "audio")
+            val fileName = relativePath.substringAfterLast('/').substringAfterLast('\\')
+            val ext = fileName.substringAfterLast('.', "")
+                .takeIf { fileName.contains('.') }
+                .orEmpty()
                 .lowercase()
                 .filter { it.isLetterOrDigit() }
                 .take(8)
                 .ifBlank { "audio" }
-            val safeId = trackId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(32)
+            val cleaned = trackId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+            val safeId = if (cleaned.isNotEmpty() && cleaned == trackId && cleaned.length <= 32) {
+                cleaned
+            } else {
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest(trackId.toByteArray(Charsets.UTF_8))
+                    .take(6)
+                    .joinToString("") { "%02x".format(it) }
+                val prefix = cleaned.take(20)
+                if (prefix.isNotEmpty()) "${prefix}_$digest" else "trk_$digest"
+            }
             return "$safeId.$ext"
         }
     }

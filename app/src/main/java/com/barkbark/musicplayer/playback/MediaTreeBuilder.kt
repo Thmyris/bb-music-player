@@ -69,7 +69,7 @@ object MediaTreeBuilder {
     fun trackToMediaItem(track: Track): MediaItem {
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title.ifBlank { track.relativePath.substringAfterLast('/') })
-            .setArtist(track.artist.ifBlank { "Unknown Artist" })
+            .setArtist(track.artist.ifBlank { null })
             .setAlbumTitle(track.album.ifBlank { null })
             .setIsBrowsable(false)
             .setIsPlayable(true)

@@ -1,9 +1,12 @@
 package com.barkbark.musicplayer.playback
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -80,7 +83,10 @@ class PlaybackService : MediaLibraryService() {
         val settings = app.settingsStore.current
         player.volume = ReplayGainCalculator.perceptualVolume(settings.appVolume)
         player.shuffleModeEnabled = app.settingsStore.shuffleEnabled
-        player.repeatMode = app.settingsStore.repeatMode
+        player.repeatMode = app.settingsStore.repeatMode.coerceIn(
+            Player.REPEAT_MODE_OFF,
+            Player.REPEAT_MODE_ALL,
+        )
 
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -152,7 +158,26 @@ class PlaybackService : MediaLibraryService() {
 
     private fun handleBluetoothAutoPlay() {
         val snapshot = app.libraryStore.current
-        if (snapshot.tracks.isEmpty()) return
+        if (snapshot.tracks.isEmpty()) {
+            // Satisfy Android's 5-second startForegroundService contract before stopping when library is empty.
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW),
+            )
+            val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(getString(R.string.app_name))
+                .setOngoing(false)
+                .build()
+            runCatching {
+                startForeground(FALLBACK_NOTIFICATION_ID, fallback)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+            if (!player.playWhenReady && player.mediaItemCount == 0) {
+                stopSelf()
+            }
+            return
+        }
 
         if (player.mediaItemCount == 0) {
             val playlistId = app.settingsStore.lastPlaylistId ?: LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID
@@ -184,17 +209,17 @@ class PlaybackService : MediaLibraryService() {
         mediaLibrarySession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!player.playWhenReady || player.mediaItemCount == 0) {
+        if (!player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
             stopSelf()
         }
     }
 
     override fun onDestroy() {
         serviceScope.cancel()
-        mediaLibrarySession?.run {
+        mediaLibrarySession?.release()
+        mediaLibrarySession = null
+        if (::player.isInitialized) {
             player.release()
-            release()
-            mediaLibrarySession = null
         }
         super.onDestroy()
     }
@@ -217,9 +242,15 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val all = MediaTreeBuilder.getChildren(parentId, app.libraryStore.current)
-            val from = (page * pageSize).coerceAtMost(all.size)
-            val to = ((page + 1) * pageSize).coerceAtMost(all.size)
-            val slice = if (pageSize <= 0) all else all.subList(from, to)
+            val slice = when {
+                page < 0 || pageSize <= 0 -> all
+                pageSize == Int.MAX_VALUE -> if (page == 0) all else emptyList()
+                else -> {
+                    val from = (page.toLong() * pageSize.toLong()).coerceIn(0L, all.size.toLong()).toInt()
+                    val to = ((page.toLong() + 1L) * pageSize.toLong()).coerceIn(from.toLong(), all.size.toLong()).toInt()
+                    all.subList(from, to)
+                }
+            }
             return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(slice), params))
         }
 
@@ -295,5 +326,6 @@ class PlaybackService : MediaLibraryService() {
     companion object {
         const val CHANNEL_ID = "bb_music_playback"
         const val ACTION_AUTOPLAY_BLUETOOTH = "com.barkbark.musicplayer.ACTION_AUTOPLAY_BLUETOOTH"
+        private const val FALLBACK_NOTIFICATION_ID = 2002
     }
 }

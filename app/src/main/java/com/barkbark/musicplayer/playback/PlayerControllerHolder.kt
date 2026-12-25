@@ -2,14 +2,15 @@ package com.barkbark.musicplayer.playback
 
 import android.content.ComponentName
 import android.content.Context
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.barkbark.musicplayer.MusicPlayerApp
+import com.barkbark.musicplayer.model.LibrarySnapshot
 import com.barkbark.musicplayer.model.Track
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +49,7 @@ class PlayerControllerHolder(private val context: Context) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var positionJob: Job? = null
+    private var pendingAction: ((MediaController) -> Unit)? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -58,25 +60,59 @@ class PlayerControllerHolder(private val context: Context) {
         }
     }
 
+    private val controllerListener = object : MediaController.Listener {
+        override fun onDisconnected(controller: MediaController) {
+            if (this@PlayerControllerHolder.controller === controller) {
+                positionJob?.cancel()
+                this@PlayerControllerHolder.controller = null
+                this@PlayerControllerHolder.controllerFuture = null
+                _state.value = _state.value.copy(connected = false, isPlaying = false)
+            }
+        }
+    }
+
     fun connect() {
         if (controllerFuture != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(controllerListener)
+            .buildAsync()
         controllerFuture = future
         future.addListener(
             {
+                if (controllerFuture !== future) {
+                    MediaController.releaseFuture(future)
+                    return@addListener
+                }
                 val ctrl = try {
                     future.get()
                 } catch (_: Exception) {
+                    controllerFuture = null
                     null
                 } ?: return@addListener
                 controller = ctrl
                 ctrl.addListener(playerListener)
                 refreshState(ctrl)
                 startPositionTicker()
+                val action = pendingAction
+                pendingAction = null
+                action?.invoke(ctrl)
             },
-            MoreExecutors.directExecutor(),
+            ContextCompat.getMainExecutor(context),
         )
+    }
+
+    fun ensureConnected() {
+        val ctrl = controller
+        if (ctrl != null && !ctrl.isConnected) {
+            positionJob?.cancel()
+            controllerFuture?.let { MediaController.releaseFuture(it) }
+            controllerFuture = null
+            controller = null
+        }
+        if (controllerFuture == null) {
+            connect()
+        }
     }
 
     private fun startPositionTicker() {
@@ -115,17 +151,31 @@ class PlayerControllerHolder(private val context: Context) {
     }
 
     fun playTracks(tracks: List<Track>, startIndex: Int, playlistId: String) {
-        val ctrl = controller ?: return
         if (tracks.isEmpty()) return
         app.settingsStore.lastPlaylistId = playlistId
         val items = tracks.map { MediaTreeBuilder.trackToMediaItem(it) }
-        ctrl.setMediaItems(items, startIndex.coerceIn(0, items.lastIndex), 0L)
-        ctrl.prepare()
-        ctrl.play()
+        val safeIndex = startIndex.coerceIn(0, items.lastIndex)
+        val runOnController: (MediaController) -> Unit = { ctrl ->
+            ctrl.setMediaItems(items, safeIndex, 0L)
+            ctrl.prepare()
+            ctrl.play()
+        }
+        val ctrl = controller?.takeIf { it.isConnected }
+        if (ctrl != null) {
+            runOnController(ctrl)
+        } else {
+            pendingAction = runOnController
+            ensureConnected()
+        }
     }
 
     fun togglePlayPause() {
-        val ctrl = controller ?: return
+        val ctrl = controller?.takeIf { it.isConnected }
+        if (ctrl == null) {
+            pendingAction = { togglePlayPause() }
+            ensureConnected()
+            return
+        }
         if (ctrl.isPlaying) {
             ctrl.pause()
         } else {
@@ -135,7 +185,7 @@ class PlayerControllerHolder(private val context: Context) {
                 val tracks = snap.tracksForPlaylist(plId)
                 if (tracks.isNotEmpty()) {
                     val idx = tracks.indexOfFirst { it.id == app.settingsStore.lastTrackId }.coerceAtLeast(0)
-                    playTracks(tracks, idx, plId ?: com.barkbark.musicplayer.model.LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID)
+                    playTracks(tracks, idx, plId ?: LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID)
                     return
                 }
             }
@@ -171,6 +221,7 @@ class PlayerControllerHolder(private val context: Context) {
     }
 
     fun release() {
+        pendingAction = null
         positionJob?.cancel()
         scope.cancel()
         controller?.removeListener(playerListener)

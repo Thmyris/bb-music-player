@@ -50,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,6 +84,7 @@ import com.barkbark.musicplayer.sync.SyncWorker
 import com.barkbark.musicplayer.ui.theme.BarkBarkColors
 import com.barkbark.update.GitHubTokenSection
 import com.barkbark.update.UpdateDialogs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -112,6 +114,14 @@ fun BarkBarkMusicRoot(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedPlaylistId by remember { mutableStateOf(LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID) }
+
+    LaunchedEffect(library) {
+        if (selectedPlaylistId != LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID &&
+            library.playlists.none { it.id == selectedPlaylistId }
+        ) {
+            selectedPlaylistId = LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID
+        }
+    }
 
     val scope = rememberCoroutineScope()
     var syncBusy by remember { mutableStateOf(false) }
@@ -143,11 +153,14 @@ fun BarkBarkMusicRoot(
                             val frac = if (p.totalToDownload > 0) {
                                 p.completedFiles.toFloat() / p.totalToDownload
                             } else 1f
-                            syncFraction = frac
-                            syncStatus = if (p.currentFileName.isNotBlank()) {
+                            val msg = if (p.currentFileName.isNotBlank()) {
                                 "Downloading ${p.completedFiles + 1}/${p.totalToDownload}: ${p.currentFileName}"
                             } else {
                                 "Finishing sync\u2026"
+                            }
+                            scope.launch(Dispatchers.Main.immediate) {
+                                syncFraction = frac
+                                syncStatus = msg
                             }
                         },
                     )
@@ -176,11 +189,15 @@ fun BarkBarkMusicRoot(
                     tracks = tracks,
                     forceRescan = forceRescan,
                     onProgress = { p ->
-                        scanFraction = if (p.total > 0) p.completed.toFloat() / p.total else 1f
-                        scanStatus = if (p.currentTrackTitle.isNotBlank()) {
+                        val frac = if (p.total > 0) p.completed.toFloat() / p.total else 1f
+                        val msg = if (p.currentTrackTitle.isNotBlank()) {
                             "Scanning ${p.completed + 1}/${p.total}: ${p.currentTrackTitle}"
                         } else {
                             "Saving ReplayGain results\u2026"
+                        }
+                        scope.launch(Dispatchers.Main.immediate) {
+                            scanFraction = frac
+                            scanStatus = msg
                         }
                     },
                 )
@@ -192,8 +209,10 @@ fun BarkBarkMusicRoot(
                 } else {
                     "Scanned ReplayGain for ${scanned.size} track(s)."
                 }
+            } catch (_: CancellationException) {
+                scanStatus = "Scan cancelled."
             } catch (e: Exception) {
-                scanStatus = "Scan stopped: ${e.message ?: "cancelled"}"
+                scanStatus = "Scan stopped: ${e.message ?: "error"}"
             } finally {
                 scanJob = null
             }
@@ -406,16 +425,20 @@ private fun PlayerTab(
 
         // Seek bar
         Column(Modifier.fillMaxWidth()) {
+            val hasDuration = playback.durationMs > 0L
             val duration = playback.durationMs.coerceAtLeast(1L)
-            val displayPos = if (draggingSeek) dragPositionMs.toLong() else playback.positionMs
+            val displayPos = if (draggingSeek && hasDuration) dragPositionMs.toLong() else playback.positionMs
             Slider(
                 value = displayPos.coerceIn(0L, duration).toFloat(),
+                enabled = hasDuration,
                 onValueChange = {
                     draggingSeek = true
                     dragPositionMs = it
                 },
                 onValueChangeFinished = {
-                    onSeekTo(dragPositionMs.toLong())
+                    if (hasDuration) {
+                        onSeekTo(dragPositionMs.toLong())
+                    }
                     draggingSeek = false
                 },
                 valueRange = 0f..duration.toFloat(),
@@ -761,14 +784,20 @@ private fun SettingsTab(
             )
             OutlinedTextField(
                 value = serverUrl,
-                onValueChange = { serverUrl = it },
+                onValueChange = {
+                    serverUrl = it
+                    app.settingsStore.update { s -> s.copy(serverUrl = it.trim()) }
+                },
                 label = { Text("Server address (e.g. pc-name.tailnet.ts.net)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = syncToken,
-                onValueChange = { syncToken = it },
+                onValueChange = {
+                    syncToken = it
+                    app.settingsStore.update { s -> s.copy(syncToken = it.trim()) }
+                },
                 label = { Text("Sync token (standalone server only)") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
