@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.11)
+## v0.12 (2026-12-25)
 
 - **Fixed startup crash in release APK:** preserved Room, AndroidX Startup, and WorkManager constructors under R8 minification so `WorkDatabase_Impl` and `SyncWorker` initialize cleanly on launch.
 - **Hardened playback, ReplayGain, sync, and Bluetooth edge cases:** added 24-bit and 32-bit PCM support in `ReplayGainAudioProcessor`, main-thread `MediaController` reconnection and UI progress updates, empty-library foreground-service protection for Bluetooth auto-play, Android Auto pagination overflow protection, and fault-tolerant on-device ReplayGain scanning.
