@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.24)
+## v0.25 (2026-12-27)
 
 - **Windows — Cleaner status bar readout:** removed sample rate (`Hz`) and channel count (`stereo`/`mono`) from the bottom-left status bar so it shows codec, bitrate, and playback time cleanly.
 
