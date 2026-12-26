@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.21)
+## v0.22 (2026-12-27)
 
 - **Integrated Updater (YouTube & Spotify 2-way sync):** added `updater/` and **Library → Updater (YouTube / Spotify Sync)...** to BarkBark Music Player for Windows. Supports multiple YouTube and Spotify playlists with isolated state under `%LOCALAPPDATA%\BBMusicPlayer\updater`, browser-cookie YouTube login (plus optional Google OAuth), Spotify OAuth 2.0 PKCE login (`127.0.0.1`), full 2-way sync (local deletes remove online items with local JSON backup; online removals recycle local files while keeping outside removals marked `never_delete`), ReplayGain 2.0 tagging, duplicate detection, filename normalization, dependency status/install, and a toggleable hidden background service (at logon and every 10 minutes).
 
