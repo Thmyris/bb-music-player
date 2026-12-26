@@ -455,7 +455,7 @@ namespace BBMusicPlayer
             _shellContainers.Add(header);
         }
 
-        // --- LAYOUT 1: FOOBAR DENSE (top header w/ Order+Search + Seek line + Playback/Volume line + splits + tabs + status) ---
+        // --- LAYOUT 1: FOOBAR DENSE (top header w/ Order+Search + Playback/Volume line + Seek line + splits + tabs + status) ---
         private void BuildFoobarDenseLayout()
         {
             BuildHeaderBase(false);
@@ -492,6 +492,7 @@ namespace BBMusicPlayer
             _volumeCtrl.Height = S(22);
 
             _volPct.AutoSize = false;
+            _volPct.Visible = true;
             _volPct.BackColor = UiPalette.BgSurface;
             _volPct.ForeColor = UiPalette.TextSecondary;
             _volPct.Font = new Font("Segoe UI Semibold", 8f);
@@ -513,7 +514,7 @@ namespace BBMusicPlayer
             _playbackBar.Resize += (s, e) => LayoutFoobarControlBars();
             _shellContainers.Add(_playbackBar);
 
-            // Row 3 (sits above playback buttons): Full-width SEEK line
+            // Row 3: Full-width SEEK line (sits below playback/volume row)
             _audioBar = new Panel
             {
                 Dock = DockStyle.Top,
@@ -568,6 +569,7 @@ namespace BBMusicPlayer
             _delayPillBtn.Font = new Font("Segoe UI Semibold", 7.75f);
             _delayPillBtn.ToolTipText = "Pause after track (right-click for quick actions)";
             _rgPillBtn.Height = S(18);
+            _rgPillBtn.Visible = true;
             _rgPillBtn.Font = new Font("Segoe UI Semibold", 7.75f);
             pillWrap.Controls.Add(_delayPillBtn);
             pillWrap.Controls.Add(_rgPillBtn);
@@ -626,8 +628,8 @@ namespace BBMusicPlayer
             // Dock order: Fill first, then Bottom, then Tops (last added sits on top)
             Controls.Add(_mainSplit);
             Controls.Add(status);
-            Controls.Add(_playbackBar);
             Controls.Add(_audioBar);
+            Controls.Add(_playbackBar);
             Controls.Add(_header);
 
             LayoutFoobarControlBars();
