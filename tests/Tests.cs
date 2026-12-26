@@ -27,11 +27,12 @@ internal static class TestRunner
 
             Run("ReplayGain defaults (Track mode, +0.0 dB without RG)", TestReplayGainDefaults);
             Run("ReplayGain Auto mode & clipping guard", TestReplayGainModesAndClipGuard);
+            Run("TrackDelay settings normalization, random range & formatting", TestTrackDelay);
             Run("AudioTagReader extensions & track IDs", TestTagReaderHelpers);
             Run("Spectrum FFT interpolation (no flat bass plateaus, variable bar counts)", TestSpectrumFft);
             Run("Playlist multi-select, drag reorder, and shuffle", TestPlaylistMultiSelectAndReorder);
             Run("MainForm hidden GUI smoke (both layouts) & zero focus steal", () => TestMainFormHidden(outDir));
-            Run("OptionsDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
+            Run("OptionsDialog, GlobalHotkeysDialog, TrackDelayDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
             Run("Zero foreground hits during entire hidden test run", () =>
             {
                 Assert(QuietWindows.ForegroundHits == 0, "ForegroundHits was " + QuietWindows.ForegroundHits);
@@ -105,6 +106,31 @@ internal static class TestRunner
         var res = ReplayGainCalculator.Compute(hot, clipSettings, false);
         Assert(res.ClippingPrevented, "Clipping should be prevented");
         Assert(Math.Abs(res.LinearMultiplier - 1.25f) < 0.001f, "Clamped multiplier should be 1/0.8 = 1.25");
+    }
+
+    private static void TestTrackDelay()
+    {
+        var d = new TrackDelaySettings { Enabled = true, DelaySeconds = 180 };
+        Assert(d.PickDelaySeconds(new Random(1)) == 180, "Fixed delay should return 180");
+        Assert(TrackDelaySettings.FormatSeconds(15) == "15s", "15s format");
+        Assert(TrackDelaySettings.FormatSeconds(180) == "3m", "3m format");
+        Assert(TrackDelaySettings.FormatSeconds(95) == "1m 35s", "1m 35s format");
+        Assert(TrackDelaySettings.FormatCountdown(167.2) == "2:48", "Countdown ceiling format");
+        Assert(TrackDelaySettings.FormatCountdown(3665) == "1:01:05", "Countdown hour format");
+
+        d.RandomEnabled = true;
+        d.RandomMinSeconds = 120;
+        d.RandomMaxSeconds = 60; // swapped intentionally
+        d.Normalize();
+        Assert(d.RandomMinSeconds == 60 && d.RandomMaxSeconds == 120, "Normalize should swap min/max");
+        var rng = new Random(7);
+        for (int i = 0; i < 40; i++)
+        {
+            int picked = d.PickDelaySeconds(rng);
+            Assert(picked >= 60 && picked <= 120, "Random delay out of range: " + picked);
+        }
+        d.Enabled = false;
+        Assert(d.PickDelaySeconds(rng) == 0, "Disabled delay should return 0");
     }
 
     private static void TestTagReaderHelpers()
@@ -213,7 +239,7 @@ internal static class TestRunner
     private static void TestDialogsHidden(string outDir)
     {
         var settings = new AppSettings();
-        using (var opt = new OptionsDialog(settings, null, () => { }))
+        using (var opt = new OptionsDialog(settings, () => { }))
         {
             opt.Show();
             Application.DoEvents();
@@ -225,11 +251,40 @@ internal static class TestRunner
             Application.DoEvents();
         }
 
+        using (var hk = new GlobalHotkeysDialog(settings, null, () => { }))
+        {
+            hk.Show();
+            Application.DoEvents();
+            using (var bmp = QuietWindows.GrabWindow(hk.Handle))
+            {
+                if (bmp != null) bmp.Save(Path.Combine(outDir, "hotkeys_dialog.png"));
+            }
+            hk.Close();
+            Application.DoEvents();
+        }
+
+        var delay = new TrackDelaySettings { Enabled = true, DelaySeconds = 180 };
+        using (var delayDlg = new TrackDelayDialog(delay, () => { }, () => 167.2, () => { }, () => { }))
+        {
+            delayDlg.Show();
+            Application.DoEvents();
+            using (var bmp = QuietWindows.GrabWindow(delayDlg.Handle))
+            {
+                if (bmp != null) bmp.Save(Path.Combine(outDir, "delay_dialog.png"));
+            }
+            delayDlg.Close();
+            Application.DoEvents();
+        }
+
         var rg = new ReplayGainSettings();
         using (var dlg = new ReplayGainSettingsDialog(rg, () => { }, _ => { }))
         {
             dlg.Show();
             Application.DoEvents();
+            using (var bmp = QuietWindows.GrabWindow(dlg.Handle))
+            {
+                if (bmp != null) bmp.Save(Path.Combine(outDir, "replaygain_dialog.png"));
+            }
             dlg.Close();
             Application.DoEvents();
         }

@@ -4,7 +4,12 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
-- **Switchable layouts:** choose between **Foobar Dense** and **Modern Sidebar** from Options or View.
+- **Pause after track:** configurable fixed (seconds or `15s` / `3m` / `10m` / `15m` presets) or random min–max delay between tracks with a live countdown, `Play Now` / `Stop` controls, and auto-saving settings (accessible from the status bar `Delay` pill or Options).
+- **Separate playback & audio lines:** in Foobar Dense, transport + seek sit on their own row above a full-width volume bar row, while Order and an expanding Search box stay in the top header.
+- **Instant volume & mute response:** volume changes now apply directly to the audio stream via `waveOutSetVolume` with zero buffer delay (plus smaller PCM buffers for snappier seeking).
+- **Cleaner menus & separate Options / Global Hotkeys:** removed top-level `View` and `Playback` menus and moved their items into `Options`, with separate `Options...` and `Global Hotkeys...` dialogs.
+- **Consistent dark dialogs:** fixed the white title bar and native sliders on ReplayGain Settings (and dark title bar on Safe Delete confirmation).
+- **Switchable layouts:** choose between **Foobar Dense** and **Modern Sidebar** from Options.
 - **Improved spectrum visualizer:** higher-resolution FFT removes flat bass plateaus, and right-clicking lets you pick the bar count (16–128).
 - **Dark context menus & calmer hover:** fixed unreadable dark-on-dark right-click menus and softened bright hover flashes on top-bar buttons.
 - **Global hotkeys (keyboard & mouse):** configurable system-wide shortcuts including Mouse4, Mouse5, Middle Click, and Scroll Wheel.

@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using BarkBark;
 
 namespace BBMusicPlayer
 {
@@ -55,8 +56,9 @@ namespace BBMusicPlayer
             MinimizeBox = false;
             ShowInTaskbar = false;
             ClientSize = new Size(420, 165);
-            BackColor = Color.FromArgb(24, 24, 28);
-            ForeColor = Color.FromArgb(238, 238, 242);
+            BackColor = UiPalette.BgWindow;
+            ForeColor = UiPalette.TextPrimary;
+            HandleCreated += (s, e) => Theme.Current.ApplyTitleBar(Handle);
 
             var titleLbl = new Label
             {
@@ -86,6 +88,7 @@ namespace BBMusicPlayer
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(42, 42, 48),
                 ForeColor = Color.White,
+                UseVisualStyleBackColor = false,
             };
             noBtn.FlatAppearance.BorderColor = Color.FromArgb(80, 80, 90);
 
@@ -100,6 +103,7 @@ namespace BBMusicPlayer
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(185, 38, 48),
                 ForeColor = Color.White,
+                UseVisualStyleBackColor = false,
             };
             _yesBtn.FlatAppearance.BorderColor = Color.FromArgb(210, 60, 70);
 
@@ -159,18 +163,20 @@ namespace BBMusicPlayer
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(470, 420);
-            BackColor = Color.FromArgb(24, 24, 28);
-            ForeColor = Color.FromArgb(238, 238, 242);
+            int dlgW = 500;
+            ClientSize = new Size(dlgW, 440);
+            BackColor = UiPalette.BgWindow;
+            ForeColor = UiPalette.TextPrimary;
             Font = new Font("Segoe UI", 9f);
+            HandleCreated += (s, e) => Theme.Current.ApplyTitleBar(Handle);
 
             int y = 14;
             var modeRow = new FlowLayoutPanel
             {
                 Location = new Point(14, y),
-                Size = new Size(442, 34),
+                Size = new Size(dlgW - 28, 34),
                 WrapContents = false,
-                BackColor = Color.Transparent,
+                BackColor = UiPalette.BgWindow,
             };
 
             var rbOff = MakeModeRadio("Off", ReplayGainMode.Off);
@@ -183,29 +189,29 @@ namespace BBMusicPlayer
                 Text = "?",
                 Size = new Size(26, 26),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(38, 38, 44),
-                ForeColor = Color.FromArgb(200, 200, 210),
+                BackColor = UiPalette.BgSurfaceAlt,
+                ForeColor = UiPalette.TextPrimary,
                 Margin = new Padding(4, 2, 0, 0),
+                UseVisualStyleBackColor = false,
             };
-            helpBtn.FlatAppearance.BorderColor = Color.FromArgb(80, 80, 92);
+            helpBtn.FlatAppearance.BorderColor = UiPalette.Border;
 
             modeRow.Controls.AddRange(new Control[] { rbOff, rbTrack, rbAlbum, rbAuto, helpBtn });
             Controls.Add(modeRow);
-            y += 36;
+            y += 38;
 
             _autoHelpLabel = new Label
             {
                 Text = "Auto uses Album gain when playing in order and switches to Track gain when Shuffle/Random is on (falling back to whichever tag the file has).",
                 Location = new Point(16, y),
-                Size = new Size(438, 36),
-                ForeColor = Color.FromArgb(185, 185, 200),
-                BackColor = Color.FromArgb(32, 32, 38),
+                Size = new Size(448, 38),
+                ForeColor = UiPalette.TextSecondary,
+                BackColor = UiPalette.BgSurface,
                 Padding = new Padding(6, 4, 6, 4),
                 Visible = false,
             };
             Controls.Add(_autoHelpLabel);
-            helpBtn.Click += (s, e) => { _autoHelpLabel.Visible = !_autoHelpLabel.Visible; };
-            y += 42;
+            y += 44;
 
             y = AddPreampRow("Preamp (with RG):", _settings.PreampWithRgDb, v => { _settings.PreampWithRgDb = v; _onChanged(); }, y);
             y = AddPreampRow("Preamp (without RG):", _settings.PreampWithoutRgDb, v => { _settings.PreampWithoutRgDb = v; _onChanged(); }, y);
@@ -214,9 +220,10 @@ namespace BBMusicPlayer
             {
                 Text = "Prevent clipping (peak limit)",
                 Checked = _settings.PreventClipping,
-                Location = new Point(16, y),
+                Location = new Point(16, y + 2),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(238, 238, 242),
+                ForeColor = UiPalette.TextPrimary,
+                BackColor = UiPalette.BgWindow,
             };
             clipCheck.CheckedChanged += (s, e) => { _settings.PreventClipping = clipCheck.Checked; _onChanged(); };
             Controls.Add(clipCheck);
@@ -226,19 +233,24 @@ namespace BBMusicPlayer
             {
                 Text = "ReplayGain works by looking at the tags inside file metadata. If you want it to work, you have to scan for the type you want to use and apply the tags.\r\nNote: Scanning runs locally on PC via ffmpeg EBU R128.",
                 Location = new Point(16, y),
-                Size = new Size(438, 52),
-                ForeColor = Color.FromArgb(175, 175, 188),
+                Size = new Size(dlgW - 32, 80),
+                ForeColor = UiPalette.TextMuted,
+                BackColor = UiPalette.BgWindow,
             };
             Controls.Add(noteLbl);
-            y += 58;
+            y += 86;
 
             // Grouped scan panel
             var scanPanel = new Panel
             {
                 Location = new Point(16, y),
-                Size = new Size(438, 92),
-                BackColor = Color.FromArgb(30, 30, 36),
-                BorderStyle = BorderStyle.FixedSingle,
+                Size = new Size(dlgW - 32, 92),
+                BackColor = UiPalette.BgSurface,
+            };
+            scanPanel.Paint += (s, e) =>
+            {
+                using (var p = new Pen(UiPalette.Border))
+                    e.Graphics.DrawRectangle(p, 0, 0, scanPanel.Width - 1, scanPanel.Height - 1);
             };
 
             var scanTypeLbl = new Label
@@ -246,61 +258,76 @@ namespace BBMusicPlayer
                 Text = "Scan type:",
                 Location = new Point(10, 14),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(225, 225, 235),
+                ForeColor = UiPalette.TextSecondary,
+                BackColor = UiPalette.BgSurface,
             };
-            var segTrack = new Button { Text = "Track scan", Location = new Point(90, 9), Size = new Size(165, 28), FlatStyle = FlatStyle.Flat };
-            var segAlbum = new Button { Text = "Album scan", Location = new Point(255, 9), Size = new Size(165, 28), FlatStyle = FlatStyle.Flat };
+            int segW = (scanPanel.Width - 106) / 2;
+            var segTrack = new Button { Text = "Track scan", Location = new Point(92, 9), Size = new Size(segW, 28), FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false };
+            var segAlbum = new Button { Text = "Album scan", Location = new Point(92 + segW + 4, 9), Size = new Size(segW, 28), FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false };
 
             Action refreshSeg = () =>
             {
                 bool isTrack = !_settings.ScanAlbumGain;
-                segTrack.BackColor = isTrack ? Color.FromArgb(192, 38, 211) : Color.FromArgb(42, 42, 48);
-                segTrack.ForeColor = isTrack ? Color.White : Color.FromArgb(180, 180, 190);
-                segAlbum.BackColor = !isTrack ? Color.FromArgb(192, 38, 211) : Color.FromArgb(42, 42, 48);
-                segAlbum.ForeColor = !isTrack ? Color.White : Color.FromArgb(180, 180, 190);
+                segTrack.BackColor = isTrack ? UiPalette.Accent : UiPalette.BgSurfaceAlt;
+                segTrack.ForeColor = isTrack ? Color.White : UiPalette.TextSecondary;
+                segTrack.FlatAppearance.BorderColor = isTrack ? UiPalette.Accent : UiPalette.Border;
+                segAlbum.BackColor = !isTrack ? UiPalette.Accent : UiPalette.BgSurfaceAlt;
+                segAlbum.ForeColor = !isTrack ? Color.White : UiPalette.TextSecondary;
+                segAlbum.FlatAppearance.BorderColor = !isTrack ? UiPalette.Accent : UiPalette.Border;
             };
             segTrack.Click += (s, e) => { _settings.ScanAlbumGain = false; refreshSeg(); _onChanged(); };
             segAlbum.Click += (s, e) => { _settings.ScanAlbumGain = true; refreshSeg(); _onChanged(); };
             refreshSeg();
 
+            int actW = (scanPanel.Width - 30) / 2;
             var btnScanMissing = new Button
             {
                 Text = "Scan Missing",
                 Location = new Point(10, 48),
-                Size = new Size(202, 32),
+                Size = new Size(actW, 32),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(192, 38, 211),
+                BackColor = UiPalette.Accent,
                 ForeColor = Color.White,
+                UseVisualStyleBackColor = false,
             };
+            btnScanMissing.FlatAppearance.BorderColor = UiPalette.Accent;
             btnScanMissing.Click += (s, e) => { _onScan(false); Close(); };
 
             var btnRescanAll = new Button
             {
                 Text = "Rescan All",
-                Location = new Point(222, 48),
-                Size = new Size(202, 32),
+                Location = new Point(10 + actW + 10, 48),
+                Size = new Size(actW, 32),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(44, 44, 52),
+                BackColor = UiPalette.BgSurfaceAlt,
                 ForeColor = Color.White,
+                UseVisualStyleBackColor = false,
             };
+            btnRescanAll.FlatAppearance.BorderColor = UiPalette.Border;
             btnRescanAll.Click += (s, e) => { _onScan(true); Close(); };
 
             scanPanel.Controls.AddRange(new Control[] { scanTypeLbl, segTrack, segAlbum, btnScanMissing, btnRescanAll });
             Controls.Add(scanPanel);
 
+            y += scanPanel.Height + 14;
             var closeBtn = new Button
             {
                 Text = "Close",
                 DialogResult = DialogResult.OK,
-                Location = new Point(362, 376),
+                Location = new Point(dlgW - 16 - 92, y),
                 Size = new Size(92, 30),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(44, 44, 52),
+                BackColor = UiPalette.BgSurfaceAlt,
                 ForeColor = Color.White,
+                UseVisualStyleBackColor = false,
             };
+            closeBtn.FlatAppearance.BorderColor = UiPalette.Border;
             AcceptButton = closeBtn;
             CancelButton = closeBtn;
             Controls.Add(closeBtn);
+            ClientSize = new Size(dlgW, y + 44);
+
+            helpBtn.Click += (s, e) => { _autoHelpLabel.Visible = !_autoHelpLabel.Visible; };
         }
 
         private RadioButton MakeModeRadio(string text, ReplayGainMode mode)
@@ -329,37 +356,140 @@ namespace BBMusicPlayer
             var lbl = new Label
             {
                 Text = label,
-                Location = new Point(16, y + 6),
-                Size = new Size(140, 20),
-                ForeColor = Color.FromArgb(225, 225, 235),
+                Location = new Point(16, y + 3),
+                Size = new Size(166, 20),
+                ForeColor = UiPalette.TextPrimary,
+                BackColor = UiPalette.BgWindow,
             };
             var valLbl = new Label
             {
                 Text = string.Format("{0:+0.0;-0.0;+0.0} dB", initialDb),
-                Location = new Point(386, y + 6),
-                Size = new Size(68, 20),
+                Location = new Point(414, y + 3),
+                Size = new Size(70, 20),
                 TextAlign = ContentAlignment.MiddleRight,
-                ForeColor = Color.FromArgb(215, 130, 235),
+                ForeColor = UiPalette.AccentBright,
+                BackColor = UiPalette.BgWindow,
             };
-            var tb = new TrackBar
+            var slider = new DarkPreampSlider(initialDb)
             {
-                Minimum = -150,
-                Maximum = 150,
-                TickFrequency = 30,
-                Value = Math.Max(-150, Math.Min(150, (int)Math.Round(initialDb * 10f))),
-                Location = new Point(158, y),
-                Size = new Size(224, 32),
+                Location = new Point(184, y + 1),
+                Size = new Size(224, 24),
             };
-            tb.ValueChanged += (s, e) =>
+            slider.DbChanged += db =>
             {
-                float db = tb.Value / 10f;
                 valLbl.Text = string.Format("{0:+0.0;-0.0;+0.0} dB", db);
                 onValue(db);
             };
             Controls.Add(lbl);
-            Controls.Add(tb);
+            Controls.Add(slider);
             Controls.Add(valLbl);
-            return y + 36;
+            return y + 34;
+        }
+
+        private sealed class DarkPreampSlider : Control
+        {
+            private float _db;
+            private bool _dragging;
+            private bool _hover;
+
+            public event Action<float> DbChanged;
+
+            public DarkPreampSlider(float initialDb)
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                         ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                _db = Math.Max(-15f, Math.Min(15f, initialDb));
+                BackColor = UiPalette.BgWindow;
+                Cursor = Cursors.Hand;
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; Invalidate(); }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button == MouseButtons.Left) { _dragging = true; UpdateFromX(e.X); }
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (_dragging) UpdateFromX(e.X);
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _dragging = false; Invalidate(); }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                base.OnMouseWheel(e);
+                SetDb(_db + (e.Delta > 0 ? 0.5f : -0.5f));
+            }
+
+            private void UpdateFromX(int x)
+            {
+                int pad = 6;
+                int span = Math.Max(1, ClientSize.Width - pad * 2);
+                float frac = Math.Max(0f, Math.Min(1f, (x - pad) / (float)span));
+                float raw = -15f + frac * 30f;
+                SetDb((float)(Math.Round(raw * 2f) / 2.0));
+            }
+
+            private void SetDb(float db)
+            {
+                float clamped = Math.Max(-15f, Math.Min(15f, db));
+                if (Math.Abs(clamped - _db) > 0.01f)
+                {
+                    _db = clamped;
+                    Invalidate();
+                    var h = DbChanged;
+                    if (h != null) h(_db);
+                }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.Clear(BackColor);
+                int pad = 6;
+                int span = Math.Max(1, ClientSize.Width - pad * 2);
+                float trackH = 4f;
+                float trackY = (ClientSize.Height - trackH) / 2f;
+                float centerX = pad + span * 0.5f;
+                float knobX = pad + ((_db + 15f) / 30f) * span;
+
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (var bg = new SolidBrush(Color.FromArgb(46, 46, 62)))
+                    Gfx.FillRound(g, bg, new RectangleF(pad, trackY, span, trackH), 2f);
+
+                float fillL = Math.Min(centerX, knobX);
+                float fillW = Math.Abs(knobX - centerX);
+                if (fillW > 1f)
+                {
+                    using (var ab = new SolidBrush(UiPalette.Accent))
+                        Gfx.FillRound(g, ab, new RectangleF(fillL, trackY, fillW, trackH), 2f);
+                }
+
+                // Ticks at -15, -10, -5, 0, +5, +10, +15 dB
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+                using (var tp = new Pen(Color.FromArgb(80, 82, 102)))
+                {
+                    for (int i = 0; i <= 6; i++)
+                    {
+                        int tx = pad + (int)Math.Round(span * (i / 6.0));
+                        int th = (i == 3) ? 4 : 2;
+                        int y0 = (int)Math.Ceiling(trackY + trackH) + 2;
+                        g.DrawLine(tp, tx, y0, tx, Math.Min(ClientSize.Height - 1, y0 + th));
+                    }
+                }
+
+                // Vertical line handle
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                float bw = (_hover || _dragging) ? 4f : 3f;
+                float bh = 16f;
+                using (var hb = new SolidBrush((_hover || _dragging) ? UiPalette.AccentBright : Color.White))
+                    Gfx.FillRound(g, hb, new RectangleF(knobX - bw / 2f, (ClientSize.Height - bh) / 2f, bw, bh), bw / 2f);
+            }
         }
     }
 }

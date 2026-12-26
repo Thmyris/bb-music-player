@@ -19,7 +19,7 @@ namespace BBMusicPlayer
         private const int BitsPerSample = 16;
         private const int BlockAlign = Channels * (BitsPerSample / 8);
         private const int BufferCount = 6;
-        private const int BufferBytes = 16384; // ~85 ms per buffer, ~512 ms ring, zero dropouts
+        private const int BufferBytes = 8192; // ~42.7 ms per buffer, ~256 ms ring
         public const int FftSize = 4096;
 
         private readonly object _sync = new object();
@@ -40,6 +40,7 @@ namespace BBMusicPlayer
 
         private volatile float _volumeLinear = 0.72f;
         private volatile float _rgMultiplier = 1.0f;
+        private volatile bool _hwVolumeActive;
 
         private long _positionBaseMs;
         private long _playedBytes;
@@ -75,6 +76,21 @@ namespace BBMusicPlayer
         {
             _volumeLinear = ReplayGainCalculator.PerceptualVolume(sliderVolume);
             _rgMultiplier = Math.Max(0f, Math.Min(8f, replayGainMultiplier));
+            lock (_sync)
+            {
+                if (_hWaveOut != IntPtr.Zero)
+                {
+                    // Apply volume directly on the waveOut stream for 0 ms latency.
+                    _hwVolumeActive = (waveOutSetVolume(_hWaveOut, PackWaveVolume(_volumeLinear)) == 0);
+                }
+            }
+        }
+
+        private static uint PackWaveVolume(float linear)
+        {
+            int v = (int)Math.Round(Math.Max(0f, Math.Min(1f, linear)) * 65535f);
+            uint u = (uint)(v & 0xFFFF);
+            return u | (u << 16);
         }
 
         public void Play(string filePath, long startPositionMs = 0)
@@ -293,6 +309,7 @@ namespace BBMusicPlayer
                 {
                     if (_stopRequested || sid != _sessionId) return;
                     _hWaveOut = hWave;
+                    _hwVolumeActive = (waveOutSetVolume(hWave, PackWaveVolume(_volumeLinear)) == 0);
                 }
 
                 for (int i = 0; i < BufferCount; i++)
@@ -425,6 +442,7 @@ namespace BBMusicPlayer
                     if (_hWaveOut == hWave)
                     {
                         _hWaveOut = IntPtr.Zero;
+                        _hwVolumeActive = false;
                     }
                 }
 
@@ -462,7 +480,9 @@ namespace BBMusicPlayer
 
         private void ApplyGainAndFeedFft(byte[] buf, int byteCount)
         {
-            float gain = _volumeLinear * _rgMultiplier;
+            // When waveOutSetVolume is active, volume applies at 0 ms latency in the audio stream;
+            // only apply ReplayGain in PCM so we never double-attenuate.
+            float gain = _hwVolumeActive ? _rgMultiplier : (_volumeLinear * _rgMultiplier);
             int ringPos = _fftRingPos;
             int i = 0;
             while (i + 3 < byteCount)
@@ -617,6 +637,9 @@ namespace BBMusicPlayer
 
         [DllImport("winmm.dll")]
         private static extern int waveOutClose(IntPtr hWaveOut);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveOutSetVolume(IntPtr hWaveOut, uint dwVolume);
 
         // --- Windows Job Object (guarantees zero orphan ffmpeg processes) ---
         [StructLayout(LayoutKind.Sequential)]

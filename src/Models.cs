@@ -137,6 +137,86 @@ namespace BBMusicPlayer
         ModernSidebar = 1,
     }
 
+    public sealed class TrackDelaySettings
+    {
+        public bool Enabled { get; set; }
+        public int DelaySeconds { get; set; }
+        public bool RandomEnabled { get; set; }
+        public int RandomMinSeconds { get; set; }
+        public int RandomMaxSeconds { get; set; }
+
+        public TrackDelaySettings()
+        {
+            Enabled = false;
+            DelaySeconds = 180;
+            RandomEnabled = false;
+            RandomMinSeconds = 60;
+            RandomMaxSeconds = 180;
+        }
+
+        public static int ClampSeconds(int value)
+        {
+            if (value < 0) return 0;
+            if (value > 3600) return 3600;
+            return value;
+        }
+
+        public void Normalize()
+        {
+            DelaySeconds = ClampSeconds(DelaySeconds);
+            RandomMinSeconds = ClampSeconds(RandomMinSeconds);
+            RandomMaxSeconds = ClampSeconds(RandomMaxSeconds);
+            if (RandomMinSeconds > RandomMaxSeconds)
+            {
+                int tmp = RandomMinSeconds;
+                RandomMinSeconds = RandomMaxSeconds;
+                RandomMaxSeconds = tmp;
+            }
+        }
+
+        public int PickDelaySeconds(Random rng)
+        {
+            Normalize();
+            if (!Enabled) return 0;
+            if (!RandomEnabled) return DelaySeconds;
+            if (RandomMaxSeconds <= RandomMinSeconds) return RandomMinSeconds;
+            return (rng ?? new Random()).Next(RandomMinSeconds, RandomMaxSeconds + 1);
+        }
+
+        public static string FormatSeconds(int s)
+        {
+            s = Math.Max(0, s);
+            if (s < 60) return s + "s";
+            int m = s / 60;
+            int rest = s % 60;
+            return rest > 0 ? (m + "m " + rest + "s") : (m + "m");
+        }
+
+        public static string FormatCountdown(double remainingSec)
+        {
+            int s = Math.Max(0, (int)Math.Ceiling(remainingSec));
+            int h = s / 3600;
+            int m = (s % 3600) / 60;
+            int sec = s % 60;
+            if (h > 0) return string.Format("{0}:{1:D2}:{2:D2}", h, m, sec);
+            return string.Format("{0}:{1:D2}", m, sec);
+        }
+
+        public string Summary()
+        {
+            if (!Enabled) return "Off";
+            if (RandomEnabled) return "Random " + FormatSeconds(RandomMinSeconds) + " \u2013 " + FormatSeconds(RandomMaxSeconds);
+            return FormatSeconds(DelaySeconds) + " between tracks";
+        }
+
+        public string ShortLabel()
+        {
+            if (!Enabled) return "Delay: Off";
+            if (RandomEnabled) return "Delay: " + FormatSeconds(RandomMinSeconds) + "\u2013" + FormatSeconds(RandomMaxSeconds);
+            return "Delay: " + FormatSeconds(DelaySeconds);
+        }
+    }
+
     public sealed class HotkeyBinding
     {
         public string ActionId { get; set; }
@@ -235,6 +315,7 @@ namespace BBMusicPlayer
         public int SpectrumBarCount { get; set; }
         public bool GlobalHotkeysEnabled { get; set; }
         public List<HotkeyBinding> Hotkeys { get; set; }
+        public TrackDelaySettings TrackDelay { get; set; }
 
         public AppSettings()
         {
@@ -254,6 +335,7 @@ namespace BBMusicPlayer
             SpectrumBarCount = 64;
             GlobalHotkeysEnabled = true;
             Hotkeys = CreateDefaultHotkeys();
+            TrackDelay = new TrackDelaySettings();
         }
 
         public static List<HotkeyBinding> CreateDefaultHotkeys()
@@ -327,6 +409,8 @@ namespace BBMusicPlayer
                         if (s.LibraryFolders == null) s.LibraryFolders = new List<string>();
                         s.Volume = Math.Max(0f, Math.Min(1f, s.Volume));
                         if (s.SpectrumBarCount < 8 || s.SpectrumBarCount > 256) s.SpectrumBarCount = 64;
+                        if (s.TrackDelay == null) s.TrackDelay = new TrackDelaySettings();
+                        s.TrackDelay.Normalize();
                         s.EnsureHotkeyDefaults();
                         return s;
                     }
