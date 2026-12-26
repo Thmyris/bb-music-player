@@ -1,0 +1,17 @@
+# Build & IDE
+bin/
+obj/
+release/out/
+*.old-*.exe
+*.user
+*.suo
+*.log
+
+# Local agent instructions (keep out of public repos)
+CLAUDE.md
+GEMINI.md
+
+# Local data / temp
+*.tmp
+__pycache__/
+tests/out/
