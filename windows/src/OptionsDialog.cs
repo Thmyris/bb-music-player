@@ -14,14 +14,35 @@ namespace BBMusicPlayer
     {
         private readonly AppSettings _settings;
         private readonly Action _onApplied;
+        private readonly Func<FolderStats> _statsProvider;
+        private readonly Action _onChangeFolder;
+        private readonly Action _onRescanFolder;
+        private readonly Action _onOpenFolder;
         private readonly RadioButton _rbFoobar;
         private readonly RadioButton _rbModern;
         private readonly ComboBox _barCombo;
+        private Label _folderPathLbl;
+        private Label _folderStatsLbl;
+        private Button _folderRescanBtn;
+        private Button _folderOpenBtn;
 
         public OptionsDialog(AppSettings settings, Action onApplied)
+            : this(settings, onApplied, null, null, null, null) { }
+
+        public OptionsDialog(
+            AppSettings settings,
+            Action onApplied,
+            Func<FolderStats> statsProvider,
+            Action onChangeFolder,
+            Action onRescanFolder,
+            Action onOpenFolder)
         {
             _settings = settings;
             _onApplied = onApplied;
+            _statsProvider = statsProvider;
+            _onChangeFolder = onChangeFolder;
+            _onRescanFolder = onRescanFolder;
+            _onOpenFolder = onOpenFolder;
 
             Text = "Options";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -29,7 +50,7 @@ namespace BBMusicPlayer
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(S(540), S(214));
+            ClientSize = new Size(S(540), S(356));
             BackColor = UiPalette.BgWindow;
             ForeColor = UiPalette.TextPrimary;
             Font = new Font("Segoe UI", 9f);
@@ -42,6 +63,68 @@ namespace BBMusicPlayer
             int pad = S(18);
             int innerW = ClientSize.Width - pad * 2;
             int y = S(16);
+
+            Controls.Add(DialogUi.SectionLabel("MUSIC FOLDER", pad, y, innerW));
+            y += S(24);
+
+            var folderBox = new Panel
+            {
+                Location = new Point(pad, y),
+                Size = new Size(innerW, S(94)),
+                BackColor = UiPalette.BgSurface,
+            };
+            folderBox.Paint += (s, e) =>
+            {
+                using (var p = new Pen(UiPalette.Border))
+                    e.Graphics.DrawRectangle(p, 0, 0, folderBox.Width - 1, folderBox.Height - 1);
+            };
+
+            _folderPathLbl = new Label
+            {
+                Location = new Point(S(14), S(12)),
+                Size = new Size(innerW - S(28), S(20)),
+                ForeColor = UiPalette.TextHeading,
+                BackColor = UiPalette.BgSurface,
+                Font = new Font("Segoe UI Semibold", 9f),
+                AutoEllipsis = true,
+                UseMnemonic = false,
+            };
+            _folderStatsLbl = new Label
+            {
+                Location = new Point(S(14), S(33)),
+                Size = new Size(innerW - S(28), S(18)),
+                ForeColor = UiPalette.TextMuted,
+                BackColor = UiPalette.BgSurface,
+                Font = new Font("Segoe UI", 8.25f),
+                UseMnemonic = false,
+            };
+
+            var changeFolderBtn = DialogUi.MakeButton("Change Music Folder\u2026", new Point(S(14), S(56)), new Size(S(172), S(28)), true);
+            changeFolderBtn.Click += (s, e) =>
+            {
+                if (_onChangeFolder != null)
+                {
+                    _onChangeFolder();
+                    RefreshFolderSummary();
+                }
+            };
+
+            _folderRescanBtn = DialogUi.MakeButton("Rescan", new Point(changeFolderBtn.Right + S(8), S(56)), new Size(S(78), S(28)), false);
+            _folderRescanBtn.Click += (s, e) =>
+            {
+                if (_onRescanFolder != null) _onRescanFolder();
+            };
+
+            _folderOpenBtn = DialogUi.MakeButton("Open", new Point(_folderRescanBtn.Right + S(8), S(56)), new Size(S(70), S(28)), false);
+            _folderOpenBtn.Click += (s, e) =>
+            {
+                if (_onOpenFolder != null) _onOpenFolder();
+            };
+
+            folderBox.Controls.AddRange(new Control[] { _folderPathLbl, _folderStatsLbl, changeFolderBtn, _folderRescanBtn, _folderOpenBtn });
+            Controls.Add(folderBox);
+            RefreshFolderSummary();
+            y += folderBox.Height + S(18);
 
             Controls.Add(DialogUi.SectionLabel("APPEARANCE & LAYOUT", pad, y, innerW));
             y += S(24);
@@ -129,6 +212,21 @@ namespace BBMusicPlayer
             AcceptButton = saveBtn;
             CancelButton = cancelBtn;
             Controls.AddRange(new Control[] { saveBtn, cancelBtn });
+        }
+
+        private void RefreshFolderSummary()
+        {
+            string cur = _settings.MusicFolderPath ?? "";
+            bool hasFolder = !string.IsNullOrWhiteSpace(cur);
+            _folderPathLbl.Text = hasFolder ? cur : "Not set (using manually added playlists)";
+            _folderPathLbl.ForeColor = hasFolder ? UiPalette.TextHeading : UiPalette.TextMuted;
+            var stats = _statsProvider != null ? _statsProvider() : null;
+            if (stats != null)
+                _folderStatsLbl.Text = string.Format("{0} track{1}  \u2022  {2}", stats.TrackCount, stats.TrackCount == 1 ? "" : "s", MusicFolderManager.FormatBytes(stats.TotalBytes));
+            else
+                _folderStatsLbl.Text = hasFolder ? "Indexed folder for playlists & library" : "Pick or move your music into a single folder";
+            _folderRescanBtn.Enabled = hasFolder && _onRescanFolder != null;
+            _folderOpenBtn.Enabled = hasFolder && _onOpenFolder != null;
         }
 
         private static int S(float px) { return Dpi.Px(px); }
@@ -483,6 +581,19 @@ namespace BBMusicPlayer
             };
             b.FlatAppearance.BorderColor = primary ? UiPalette.Accent : UiPalette.Border;
             b.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(208, 56, 226) : UiPalette.BgHover;
+            b.Paint += (s, e) =>
+            {
+                if (b.Enabled) return;
+                using (var bg = new SolidBrush(UiPalette.BgSurfaceAlt))
+                    e.Graphics.FillRectangle(bg, 1, 1, b.Width - 2, b.Height - 2);
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    b.Text,
+                    b.Font,
+                    new Rectangle(0, 0, b.Width, b.Height),
+                    Color.FromArgb(115, 118, 134),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            };
             return b;
         }
     }

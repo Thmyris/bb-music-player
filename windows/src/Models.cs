@@ -303,6 +303,7 @@ namespace BBMusicPlayer
         public PlaybackOrder Order { get; set; }
         public ReplayGainSettings ReplayGain { get; set; }
         public List<string> LibraryFolders { get; set; }
+        public string MusicFolderPath { get; set; }
         public int ActivePlaylistIndex { get; set; }
         public int WindowWidth { get; set; }
         public int WindowHeight { get; set; }
@@ -328,6 +329,7 @@ namespace BBMusicPlayer
             Order = PlaybackOrder.Default;
             ReplayGain = new ReplayGainSettings();
             LibraryFolders = new List<string>();
+            MusicFolderPath = "";
             ActivePlaylistIndex = 0;
             WindowWidth = 1040;
             WindowHeight = 720;
@@ -417,6 +419,7 @@ namespace BBMusicPlayer
                     {
                         if (s.ReplayGain == null) s.ReplayGain = new ReplayGainSettings();
                         if (s.LibraryFolders == null) s.LibraryFolders = new List<string>();
+                        if (s.MusicFolderPath == null) s.MusicFolderPath = "";
                         s.Volume = Math.Max(0f, Math.Min(1f, s.Volume));
                         if (s.SpectrumBarCount < 8 || s.SpectrumBarCount > 256) s.SpectrumBarCount = 64;
                         if (s.TrackDelay == null) s.TrackDelay = new TrackDelaySettings();

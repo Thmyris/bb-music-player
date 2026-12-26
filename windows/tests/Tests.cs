@@ -40,8 +40,10 @@ internal static class TestRunner
             Run("Hover mouse Back/Forward navigation & global hotkey precedence", TestHoverMouseNavigation);
             Run("PipeControlServer loopback handles write-first and read-first clients", TestPipeLoopback);
             Run("UpdaterRunner quoting & locator + UpdaterDialog hidden smoke", () => TestUpdaterHidden(outDir));
+            Run("MusicFolderManager scan, cache reuse, .m3u8 & subfolder playlists", TestMusicFolderScan);
+            Run("MusicFolderManager safe move, collision guard, rollback & journal recovery", TestMusicFolderMoveAndRecovery);
             Run("MainForm hidden GUI smoke (both layouts) & zero focus steal", () => TestMainFormHidden(outDir));
-            Run("OptionsDialog, GlobalHotkeysDialog, TrackDelayDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
+            Run("OptionsDialog, MusicFolderDialog, GlobalHotkeysDialog, TrackDelayDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
             Run("Zero foreground hits during entire hidden test run", () =>
             {
                 Assert(QuietWindows.ForegroundHits == 0, "ForegroundHits was " + QuietWindows.ForegroundHits);
@@ -340,6 +342,18 @@ internal static class TestRunner
             Application.DoEvents();
         }
 
+        using (var mfDlg = new MusicFolderDialog(@"C:\Music\Library", new FolderStats { TrackCount = 42, TotalBytes = 128L * 1024 * 1024 }))
+        {
+            mfDlg.Show();
+            Application.DoEvents();
+            using (var bmp = QuietWindows.GrabWindow(mfDlg.Handle))
+            {
+                if (bmp != null) bmp.Save(Path.Combine(outDir, "music_folder_dialog.png"));
+            }
+            mfDlg.Close();
+            Application.DoEvents();
+        }
+
         using (var hk = new GlobalHotkeysDialog(settings, null, () => { }))
         {
             hk.Show();
@@ -465,5 +479,179 @@ internal static class TestRunner
                 Assert(text.Contains("Loopback Song"), "Read-first snapshot mismatch: " + text);
             }
         }
+    }
+
+    private static void TestMusicFolderScan()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bb_mf_scan_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string synthDir = Path.Combine(root, "Synthwave");
+            string jazzDir = Path.Combine(root, "Jazz");
+            Directory.CreateDirectory(synthDir);
+            Directory.CreateDirectory(jazzDir);
+            string s1 = Path.Combine(synthDir, "01 - Dawn.flac");
+            string s2 = Path.Combine(synthDir, "02 - Dusk.mp3");
+            string j1 = Path.Combine(jazzDir, "Blue.opus");
+            string tmpFile = Path.Combine(root, "ignore.mp3.tmp");
+            string dotFile = Path.Combine(root, ".hidden.mp3");
+            File.WriteAllBytes(s1, new byte[] { 1, 2, 3, 4 });
+            File.WriteAllBytes(s2, new byte[] { 5, 6, 7, 8 });
+            File.WriteAllBytes(j1, new byte[] { 9, 10, 11, 12 });
+            File.WriteAllBytes(tmpFile, new byte[] { 1, 1 });
+            File.WriteAllBytes(dotFile, new byte[] { 2, 2 });
+            File.WriteAllText(Path.Combine(root, "NightDrive.m3u8"), "#EXTM3U\nSynthwave/02 - Dusk.mp3\nSynthwave/01 - Dawn.flac\n");
+
+            var manualPl = new Playlist
+            {
+                Id = "manual-1",
+                Name = "My Manual List",
+                Tracks = new List<Track> { new Track { Id = "m1", Title = "Manual", FilePath = @"X:\elsewhere\song.mp3" } },
+            };
+            var existing = new List<Playlist> { new Playlist { Id = "default", Name = "Default" }, manualPl };
+
+            var sw = Stopwatch.StartNew();
+            var res = MusicFolderManager.ScanFolder(root, existing, false);
+            sw.Stop();
+            Assert(sw.ElapsedMilliseconds < 250, "ScanFolder was unexpectedly slow: " + sw.ElapsedMilliseconds + "ms");
+            Assert(res.TrackCount == 3, "Expected 3 audio files (ignoring .tmp and dotfiles), got " + res.TrackCount);
+            Assert(res.Playlists.Exists(p => p.Id == MusicFolderManager.AllMusicPlaylistId && p.Tracks.Count == 3), "Expected All Music playlist with 3 tracks");
+            Assert(res.Playlists.Exists(p => p.Name == "NightDrive" && p.Tracks.Count == 2), "Expected NightDrive m3u8 playlist");
+            Assert(res.Playlists.Exists(p => p.Name == "Synthwave" && p.Tracks.Count == 2), "Expected Synthwave folder playlist");
+            Assert(res.Playlists.Exists(p => p.Name == "Jazz" && p.Tracks.Count == 1), "Expected Jazz folder playlist");
+            Assert(res.Playlists.Exists(p => p.Id == "manual-1"), "Manual playlist must be preserved");
+            Assert(!res.Playlists.Exists(p => p.Id == "default"), "Empty Default playlist should be dropped after scanning folder");
+
+            // Attach ReplayGain override and confirm rescan reuses cached track
+            var allPl = res.Playlists.Find(p => p.Id == MusicFolderManager.AllMusicPlaylistId);
+            allPl.Tracks[0].ReplayGain = new ReplayGainInfo { TrackGainDb = -6.5f, TrackPeak = 0.9f, Source = "test" };
+            var res2 = MusicFolderManager.ScanFolder(root, res.Playlists, false);
+            Assert(res2.ReusedCount == 3, "Expected all 3 unchanged files reused from cache, got " + res2.ReusedCount);
+            var reusedAll = res2.Playlists.Find(p => p.Id == MusicFolderManager.AllMusicPlaylistId);
+            Assert(reusedAll.Tracks[0].ReplayGain != null && Math.Abs(reusedAll.Tracks[0].ReplayGain.TrackGainDb.Value - (-6.5f)) < 0.01f, "Cached ReplayGain must persist across rescans");
+        }
+        finally
+        {
+            TryCleanupTestTemp(root);
+        }
+    }
+
+    private static void TestMusicFolderMoveAndRecovery()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "bb_mf_move_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "src");
+        string dstDir = Path.Combine(baseDir, "dst");
+        string journal = Path.Combine(baseDir, "move_journal.json");
+        try
+        {
+            string sub = Path.Combine(srcDir, "Album A");
+            Directory.CreateDirectory(sub);
+            Directory.CreateDirectory(dstDir);
+            byte[] bytesA = new byte[4096];
+            byte[] bytesB = new byte[2048];
+            for (int i = 0; i < bytesA.Length; i++) bytesA[i] = (byte)(i % 251);
+            for (int i = 0; i < bytesB.Length; i++) bytesB[i] = (byte)((i * 3) % 251);
+
+            string fA = Path.Combine(sub, "track1.flac");
+            string fExtra = Path.Combine(sub, "bonus.mp3");
+            File.WriteAllBytes(fA, bytesA);
+            File.WriteAllBytes(fExtra, bytesB);
+
+            // Pre-existing different-size file in destination must NOT be overwritten
+            string preExistingSub = Path.Combine(dstDir, "Album A");
+            Directory.CreateDirectory(preExistingSub);
+            string preExisting = Path.Combine(preExistingSub, "track1.flac");
+            File.WriteAllText(preExisting, "PRE-EXISTING-USER-DATA");
+
+            var playlists = new List<Playlist>
+            {
+                new Playlist
+                {
+                    Id = "fav",
+                    Name = "Favorites",
+                    Tracks = new List<Track> { new Track { Id = "t1", Title = "Track 1", FilePath = fA, FileSize = bytesA.Length } },
+                },
+            };
+
+            // 1. Rejects same and nested folders
+            bool threwSame = false;
+            try { MusicFolderManager.MoveMusicFolder(srcDir, srcDir, playlists, fA, null, null, journal); }
+            catch (MusicFolderException) { threwSame = true; }
+            Assert(threwSame, "Expected same-folder exception");
+
+            bool threwNested = false;
+            try { MusicFolderManager.MoveMusicFolder(srcDir, Path.Combine(srcDir, "nested"), playlists, fA, null, null, journal); }
+            catch (MusicFolderException) { threwNested = true; }
+            Assert(threwNested, "Expected nested-folder exception");
+
+            // 2. Cancel mid-move rolls back cleanly and keeps original files & pre-existing dest file
+            int progCount = 0;
+            bool threwCancel = false;
+            try
+            {
+                MusicFolderManager.MoveMusicFolder(
+                    srcDir, dstDir, playlists, fA,
+                    (i, tot, name) => progCount++,
+                    () => progCount >= 2,
+                    journal);
+            }
+            catch (MusicFolderException) { threwCancel = true; }
+            Assert(threwCancel, "Expected cancellation exception");
+            Assert(File.Exists(fA), "Source track must remain intact after cancel");
+            Assert(File.Exists(fExtra), "Extra source file must remain intact after cancel");
+            Assert(File.ReadAllText(preExisting) == "PRE-EXISTING-USER-DATA", "Pre-existing destination file must not be touched on cancel");
+            Assert(!File.Exists(journal), "Journal must be deleted after rollback");
+
+            // 3. Full move disambiguates colliding file, updates playlist & lastTrackPath, cleans source
+            var moved = MusicFolderManager.MoveMusicFolder(srcDir, dstDir, playlists, fA, null, null, journal);
+            Assert(moved.MovedTracks == 1, "Expected 1 moved track");
+            Assert(moved.MovedExtraFiles == 1, "Expected 1 moved extra file");
+            Assert(!File.Exists(fA), "Old source track should be removed after verified move");
+            Assert(!File.Exists(fExtra), "Old extra file should be removed after verified move");
+            Assert(!Directory.Exists(sub), "Empty source subfolder should be pruned");
+            Assert(File.ReadAllText(preExisting) == "PRE-EXISTING-USER-DATA", "Pre-existing different-size file must remain untouched");
+            string newPath = playlists[0].Tracks[0].FilePath;
+            Assert(newPath != preExisting && File.Exists(newPath), "Moved track should have disambiguated path in destination");
+            Assert(moved.UpdatedLastTrackPath == newPath, "LastTrackFilePath must follow moved track");
+            Assert(File.ReadAllBytes(newPath).Length == bytesA.Length, "Moved track size mismatch");
+            Assert(File.Exists(Path.Combine(dstDir, "Album A", "bonus.mp3")), "Extra audio file should be moved preserving relative path");
+            Assert(!File.Exists(journal), "Journal must be deleted after commit");
+
+            // 4. Startup recovery cleans partial orphan on COPYING phase
+            string orphan = Path.Combine(dstDir, "orphan_partial.mp3");
+            File.WriteAllText(orphan, "PARTIAL");
+            string escapedOrphan = orphan.Replace("\\", "\\\\");
+            string escapedSrc = srcDir.Replace("\\", "\\\\");
+            string escapedDst = dstDir.Replace("\\", "\\\\");
+            File.WriteAllText(journal, "{\"Phase\":\"COPYING\",\"SourceFolder\":\"" + escapedSrc + "\",\"DestFolder\":\"" + escapedDst + "\",\"CreatedDestPaths\":[\"" + escapedOrphan + "\"],\"SourcePaths\":[]}");
+            string restored = null;
+            string msg = MusicFolderManager.RecoverInterruptedMove(journal, p => restored = p);
+            Assert(msg != null && msg.Contains("Recovered"), "Expected recovery message, got: " + msg);
+            Assert(!File.Exists(orphan), "Orphan partial file should be deleted on COPYING recovery");
+            Assert(MusicFolderManager.IsSameFolder(restored, srcDir), "Source folder should be restored on COPYING recovery");
+            Assert(!File.Exists(journal), "Journal should be removed after recovery");
+        }
+        finally
+        {
+            TryCleanupTestTemp(baseDir);
+        }
+    }
+
+    private static void TryCleanupTestTemp(string dir)
+    {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        try
+        {
+            var psi = new ProcessStartInfo("python", "\"" + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "tools", "to_recycle_bin.py") + "\" \"" + dir + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using (var p = Process.Start(psi))
+            {
+                if (p != null) p.WaitForExit(10000);
+            }
+        }
+        catch { }
     }
 }

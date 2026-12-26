@@ -107,6 +107,8 @@ namespace BBMusicPlayer
         private string _searchQuery = "";
         private volatile bool _scanCancel;
         private volatile bool _scanRunning;
+        private volatile bool _folderBusy;
+        private string _startupFolderMsg;
 
         // Track menu items updated dynamically on Opening
         private ToolStripMenuItem _miPlay;
@@ -121,6 +123,16 @@ namespace BBMusicPlayer
         {
             Theme.Current = Theme.DarkOnly(UiPalette.Accent);
             _settings = AppStore.LoadSettings();
+            if (!PipeControlServer.DisableInTests)
+            {
+                _startupFolderMsg = MusicFolderManager.RecoverInterruptedMove(
+                    null,
+                    recoveredPath =>
+                    {
+                        _settings.MusicFolderPath = recoveredPath ?? "";
+                        AppStore.SaveSettings(_settings);
+                    });
+            }
             _playlists = AppStore.LoadPlaylists();
             _activePlaylistIdx = Math.Max(0, Math.Min(_playlists.Count - 1, _settings.ActivePlaylistIndex));
             _searchBox = _searchField.Box;
@@ -171,6 +183,7 @@ namespace BBMusicPlayer
             UpdateDelayPill();
             UpdateTransportUi();
             UpdateStatusTech();
+            if (!string.IsNullOrEmpty(_startupFolderMsg)) _statusBanner.Text = _startupFolderMsg;
             PushPipeState(true);
 
             HandleCreated += (s, e) =>
@@ -1025,11 +1038,23 @@ namespace BBMusicPlayer
             mEdit.DropDownItems.Add("Clear Current Playlist", null, (s, e) => ClearCurrentPlaylist());
 
             var mLibrary = new ToolStripMenuItem("Library");
+            mLibrary.DropDownItems.Add("Music Folder...", null, (s, e) => OpenMusicFolderDialog());
+            var miRescanFolder = new ToolStripMenuItem("Rescan Music Folder", null, (s, e) => RescanMusicFolder());
+            var miOpenMusicFolder = new ToolStripMenuItem("Open Music Folder", null, (s, e) => OpenMusicFolderInExplorer());
+            mLibrary.DropDownItems.Add(miRescanFolder);
+            mLibrary.DropDownItems.Add(miOpenMusicFolder);
+            mLibrary.DropDownItems.Add(new ToolStripSeparator());
             mLibrary.DropDownItems.Add("Updater (YouTube / Spotify Sync)...", null, (s, e) => OpenUpdaterDialog());
             mLibrary.DropDownItems.Add(new ToolStripSeparator());
             mLibrary.DropDownItems.Add("Refresh Tags & ReplayGain", null, (s, e) => RefreshTagsForCurrentPlaylist());
             mLibrary.DropDownItems.Add("Scan Missing ReplayGain (ffmpeg)", null, (s, e) => StartReplayGainScan(false));
             mLibrary.DropDownItems.Add("Rescan All ReplayGain", null, (s, e) => StartReplayGainScan(true));
+            mLibrary.DropDownOpening += (s, e) =>
+            {
+                bool hasFolder = !string.IsNullOrWhiteSpace(_settings.MusicFolderPath);
+                miRescanFolder.Enabled = hasFolder && !_folderBusy;
+                miOpenMusicFolder.Enabled = hasFolder;
+            };
 
             var mOptions = new ToolStripMenuItem("Options");
             mOptions.DropDownItems.Add("Options...", null, (s, e) => OpenOptionsDialog());
@@ -1332,16 +1357,252 @@ namespace BBMusicPlayer
         private void OpenOptionsDialog()
         {
             var prevLayout = _settings.Layout;
-            using (var dlg = new OptionsDialog(_settings, () =>
-            {
-                _spectrum.BarCount = _settings.SpectrumBarCount;
-                AppStore.SaveSettings(_settings);
-                if (_settings.Layout != prevLayout) ApplyLayout(_settings.Layout, false);
-                _statusBanner.Text = "Options saved.";
-            }))
+            using (var dlg = new OptionsDialog(
+                _settings,
+                () =>
+                {
+                    _spectrum.BarCount = _settings.SpectrumBarCount;
+                    AppStore.SaveSettings(_settings);
+                    if (_settings.Layout != prevLayout) ApplyLayout(_settings.Layout, false);
+                    _statusBanner.Text = "Options saved.";
+                },
+                () => MusicFolderManager.ComputeStats(_settings.MusicFolderPath, _playlists),
+                OpenMusicFolderDialog,
+                RescanMusicFolder,
+                OpenMusicFolderInExplorer))
             {
                 dlg.ShowDialog(this);
             }
+        }
+
+        private void OpenMusicFolderDialog()
+        {
+            if (_folderBusy)
+            {
+                _statusBanner.Text = "A music folder operation is already running.";
+                return;
+            }
+            var stats = MusicFolderManager.ComputeStats(_settings.MusicFolderPath, _playlists);
+            using (var dlg = new MusicFolderDialog(_settings.MusicFolderPath, stats))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                switch (dlg.SelectedAction)
+                {
+                    case MusicFolderAction.MoveToFolder:
+                        RunMoveMusicFolder(dlg.SelectedPath);
+                        break;
+                    case MusicFolderAction.OpenFolder:
+                        RunChooseMusicFolder(dlg.SelectedPath, true);
+                        break;
+                    case MusicFolderAction.Rescan:
+                        RescanMusicFolder();
+                        break;
+                    case MusicFolderAction.OpenInExplorer:
+                        OpenMusicFolderInExplorer();
+                        break;
+                    case MusicFolderAction.Clear:
+                        ClearMusicFolder();
+                        break;
+                }
+            }
+        }
+
+        private void OpenMusicFolderInExplorer()
+        {
+            string dir = _settings.MusicFolderPath ?? "";
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            {
+                _statusBanner.Text = "Music folder is not set or missing.";
+                return;
+            }
+            try { Process.Start("explorer.exe", "\"" + dir + "\""); }
+            catch (Exception ex) { _statusBanner.Text = "Could not open folder: " + ex.Message; }
+        }
+
+        private void ClearMusicFolder()
+        {
+            _settings.MusicFolderPath = "";
+            AppStore.SaveSettings(_settings);
+            _statusBanner.Text = "Music folder unset (playlists and files left untouched).";
+        }
+
+        private void RescanMusicFolder()
+        {
+            string dir = _settings.MusicFolderPath ?? "";
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                OpenMusicFolderDialog();
+                return;
+            }
+            RunChooseMusicFolder(dir, false);
+        }
+
+        private void RunChooseMusicFolder(string folderPath, bool switchActiveTab)
+        {
+            if (_folderBusy) return;
+            string norm = MusicFolderManager.NormalizeDir(folderPath);
+            if (norm.Length == 0 || !Directory.Exists(norm))
+            {
+                _statusBanner.Text = "Selected folder does not exist.";
+                return;
+            }
+
+            _folderBusy = true;
+            var snapshot = new List<Playlist>(_playlists);
+            _statusBanner.Text = "Scanning music folder...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    var res = MusicFolderManager.ScanFolder(
+                        norm,
+                        snapshot,
+                        true,
+                        (done, total, name) =>
+                        {
+                            if (IsDisposed || string.IsNullOrEmpty(name)) return;
+                            SafeUi(() => _statusBanner.Text = string.Format("Scanning {0}/{1}: {2}", done + 1, total, name));
+                        });
+                    SafeUi(() =>
+                    {
+                        _settings.MusicFolderPath = res.FolderPath;
+                        _playlists.Clear();
+                        _playlists.AddRange(res.Playlists);
+                        if (_playlists.Count == 0)
+                            _playlists.Add(new Playlist { Id = "default", Name = "Default" });
+
+                        if (switchActiveTab)
+                        {
+                            int allIdx = _playlists.FindIndex(p => string.Equals(p.Id, res.ActivePlaylistId, StringComparison.OrdinalIgnoreCase));
+                            _activePlaylistIdx = allIdx >= 0 ? allIdx : 0;
+                        }
+                        else
+                        {
+                            _activePlaylistIdx = Math.Max(0, Math.Min(_playlists.Count - 1, _activePlaylistIdx));
+                        }
+                        _settings.ActivePlaylistIndex = _activePlaylistIdx;
+                        AppStore.SaveSettings(_settings);
+                        AppStore.SavePlaylists(_playlists);
+                        RefreshPlaylistLists();
+                        RefreshPlaylistView();
+                        _statusBanner.Text = string.Format(
+                            "Music folder: {0} ({1} track{2}, {3} playlist{4})",
+                            res.FolderPath,
+                            res.TrackCount, res.TrackCount == 1 ? "" : "s",
+                            res.PlaylistCount, res.PlaylistCount == 1 ? "" : "s");
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(() => _statusBanner.Text = "Could not scan music folder: " + ex.Message);
+                }
+                finally
+                {
+                    _folderBusy = false;
+                }
+            });
+        }
+
+        private void RunMoveMusicFolder(string destFolder)
+        {
+            if (_folderBusy) return;
+            string srcFolder = _settings.MusicFolderPath ?? "";
+            string normDst = MusicFolderManager.NormalizeDir(destFolder);
+            if (normDst.Length == 0) return;
+
+            bool wasActive = _engine.IsActive && _playingTrack != null;
+            bool wasPaused = wasActive && _engine.IsPaused;
+            long resumePosMs = wasActive ? Math.Max(0L, _engine.PositionMs) : 0L;
+            Track activeTrackRef = _playingTrack;
+            string oldActivePath = activeTrackRef != null ? (activeTrackRef.FilePath ?? "") : "";
+            string oldLastPath = _settings.LastTrackFilePath ?? "";
+
+            if (wasActive)
+            {
+                SavePlaybackPosition(true);
+                _engine.Stop();
+            }
+
+            _folderBusy = true;
+            _statusBanner.Text = "Preparing to move music folder...";
+            var playlistsRef = _playlists;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    var res = MusicFolderManager.MoveMusicFolder(
+                        srcFolder,
+                        normDst,
+                        playlistsRef,
+                        oldLastPath,
+                        (done, total, name) =>
+                        {
+                            if (IsDisposed) return;
+                            SafeUi(() => _statusBanner.Text = string.IsNullOrEmpty(name)
+                                ? "Finishing move..."
+                                : string.Format("Moving {0}/{1}: {2}", done + 1, total, name));
+                        });
+
+                    SafeUi(() =>
+                    {
+                        _settings.MusicFolderPath = res.DestFolder;
+                        _settings.LastTrackFilePath = res.UpdatedLastTrackPath;
+                        if (activeTrackRef != null && !string.IsNullOrEmpty(oldActivePath))
+                        {
+                            string mapped;
+                            if (res.PathMap.TryGetValue(oldActivePath, out mapped))
+                                activeTrackRef.FilePath = mapped;
+                        }
+                        AppStore.SaveSettings(_settings);
+                        AppStore.SavePlaylists(_playlists);
+                        RefreshPlaylistLists();
+                        RefreshPlaylistView();
+
+                        if (wasActive && activeTrackRef != null && File.Exists(activeTrackRef.FilePath))
+                        {
+                            try
+                            {
+                                _engine.Play(activeTrackRef.FilePath, resumePosMs);
+                                if (wasPaused) _engine.Pause();
+                                UpdateTransportUi();
+                            }
+                            catch { }
+                        }
+
+                        int count = res.MovedTracks + res.MovedExtraFiles;
+                        if (count > 0)
+                        {
+                            _statusBanner.Text = string.Format("Moved {0} file{1} ({2}) to {3}.", count, count == 1 ? "" : "s", MusicFolderManager.FormatBytes(res.TotalBytesMoved), res.DestFolder);
+                        }
+                        else
+                        {
+                            _folderBusy = false;
+                            RunChooseMusicFolder(res.DestFolder, true);
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    SafeUi(() =>
+                    {
+                        if (wasActive && activeTrackRef != null && File.Exists(activeTrackRef.FilePath))
+                        {
+                            try
+                            {
+                                _engine.Play(activeTrackRef.FilePath, resumePosMs);
+                                if (wasPaused) _engine.Pause();
+                                UpdateTransportUi();
+                            }
+                            catch { }
+                        }
+                        _statusBanner.Text = ex.Message;
+                    });
+                }
+                finally
+                {
+                    _folderBusy = false;
+                }
+            });
         }
 
         private void OpenGlobalHotkeysDialog()
