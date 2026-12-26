@@ -455,12 +455,12 @@ namespace BBMusicPlayer
             _shellContainers.Add(header);
         }
 
-        // --- LAYOUT 1: FOOBAR DENSE (top header w/ Order+Search + Playback line + Audio/Volume line + splits + tabs + status) ---
+        // --- LAYOUT 1: FOOBAR DENSE (top header w/ Order+Search + Seek line + Playback/Volume line + splits + tabs + status) ---
         private void BuildFoobarDenseLayout()
         {
             BuildHeaderBase(false);
 
-            // Row 2: Dedicated PLAYBACK line (transport buttons + full-width seek bar)
+            // Row 2: Dedicated PLAYBACK line (transport buttons + volume bar)
             _playbackBar = new Panel
             {
                 Dock = DockStyle.Top,
@@ -481,26 +481,26 @@ namespace BBMusicPlayer
                 b.BackColor = Color.Transparent;
             }
 
-            _timeLeft.AutoSize = false;
-            _timeLeft.BackColor = UiPalette.BgSurface;
-            _timeLeft.ForeColor = UiPalette.TextMuted;
-            _timeLeft.Font = new Font("Segoe UI", 8f);
-            _timeLeft.TextAlign = ContentAlignment.MiddleRight;
+            _volIcon.Size = new Size(S(24), S(24));
+            _volIcon.Interactive = true;
+            _volIcon.Cursor = Cursors.Hand;
+            _volIcon.GlyphScale = 0.62f;
+            _volIcon.BackColor = Color.Transparent;
+            _volIcon.ToolTipText = "Mute / unmute";
 
-            _timeRight.AutoSize = false;
-            _timeRight.BackColor = UiPalette.BgSurface;
-            _timeRight.ForeColor = UiPalette.TextMuted;
-            _timeRight.Font = new Font("Segoe UI", 8f);
-            _timeRight.TextAlign = ContentAlignment.MiddleLeft;
+            _volumeCtrl.BackColor = UiPalette.BgSurface;
+            _volumeCtrl.Height = S(22);
 
-            _seekBar.Dock = DockStyle.None;
-            _seekBar.BackColor = UiPalette.BgSurface;
-            _seekBar.Height = S(18);
+            _volPct.AutoSize = false;
+            _volPct.BackColor = UiPalette.BgSurface;
+            _volPct.ForeColor = UiPalette.TextSecondary;
+            _volPct.Font = new Font("Segoe UI Semibold", 8f);
+            _volPct.TextAlign = ContentAlignment.MiddleRight;
 
             _playbackBar.Controls.AddRange(new Control[]
             {
                 _fbStopBtn, _fbPlayBtn, _fbPauseBtn, _fbPrevBtn, _fbNextBtn,
-                _timeLeft, _seekBar, _timeRight,
+                _volIcon, _volumeCtrl, _volPct,
             });
             _playbackBar.Paint += (s, e) =>
             {
@@ -513,7 +513,7 @@ namespace BBMusicPlayer
             _playbackBar.Resize += (s, e) => LayoutFoobarControlBars();
             _shellContainers.Add(_playbackBar);
 
-            // Row 3: Dedicated AUDIO / VOLUME line (full-width vertical-line volume bar)
+            // Row 3 (sits above playback buttons): Full-width SEEK line
             _audioBar = new Panel
             {
                 Dock = DockStyle.Top,
@@ -522,23 +522,23 @@ namespace BBMusicPlayer
             };
             BorderLine(_audioBar, false, true, false);
 
-            _volIcon.Size = new Size(S(24), S(24));
-            _volIcon.Interactive = true;
-            _volIcon.Cursor = Cursors.Hand;
-            _volIcon.GlyphScale = 0.62f;
-            _volIcon.BackColor = Color.Transparent;
-            _volIcon.ToolTipText = "Mute / unmute";
+            _timeLeft.AutoSize = false;
+            _timeLeft.BackColor = UiPalette.BgSurfaceAlt;
+            _timeLeft.ForeColor = UiPalette.TextMuted;
+            _timeLeft.Font = new Font("Segoe UI", 8f);
+            _timeLeft.TextAlign = ContentAlignment.MiddleRight;
 
-            _volumeCtrl.BackColor = UiPalette.BgSurfaceAlt;
-            _volumeCtrl.Height = S(22);
+            _timeRight.AutoSize = false;
+            _timeRight.BackColor = UiPalette.BgSurfaceAlt;
+            _timeRight.ForeColor = UiPalette.TextMuted;
+            _timeRight.Font = new Font("Segoe UI", 8f);
+            _timeRight.TextAlign = ContentAlignment.MiddleLeft;
 
-            _volPct.AutoSize = false;
-            _volPct.BackColor = UiPalette.BgSurfaceAlt;
-            _volPct.ForeColor = UiPalette.TextSecondary;
-            _volPct.Font = new Font("Segoe UI Semibold", 8f);
-            _volPct.TextAlign = ContentAlignment.MiddleRight;
+            _seekBar.Dock = DockStyle.None;
+            _seekBar.BackColor = UiPalette.BgSurfaceAlt;
+            _seekBar.Height = S(18);
 
-            _audioBar.Controls.AddRange(new Control[] { _volIcon, _volumeCtrl, _volPct });
+            _audioBar.Controls.AddRange(new Control[] { _timeLeft, _seekBar, _timeRight });
             _audioBar.Resize += (s, e) => LayoutFoobarControlBars();
             _shellContainers.Add(_audioBar);
 
@@ -648,14 +648,13 @@ namespace BBMusicPlayer
                         b.Location = new Point(bx, (h - b.Height) / 2);
                         bx += b.Width + S(3);
                     }
-                    int seekLeft = bx + S(16);
-                    int seekRight = w - S(12);
-                    int timeW = S(42);
-                    _timeLeft.SetBounds(seekLeft, (h - S(18)) / 2, timeW, S(18));
-                    _timeRight.SetBounds(Math.Max(seekLeft + timeW, seekRight - timeW), (h - S(18)) / 2, timeW, S(18));
-                    int sbX = _timeLeft.Right + S(6);
-                    int sbW = Math.Max(S(60), _timeRight.Left - S(6) - sbX);
-                    _seekBar.SetBounds(sbX, (h - _seekBar.Height) / 2, sbW, _seekBar.Height);
+                    _volIcon.Location = new Point(bx + S(14), (h - _volIcon.Height) / 2);
+                    int barLeft = _volIcon.Right + S(8);
+                    int pctW = S(40);
+                    int barRight = w - S(12) - pctW - S(8);
+                    int barW = Math.Max(S(80), barRight - barLeft);
+                    _volumeCtrl.SetBounds(barLeft, (h - _volumeCtrl.Height) / 2, barW, _volumeCtrl.Height);
+                    _volPct.SetBounds(w - S(12) - pctW, (h - S(18)) / 2, pctW, S(18));
                     _playbackBar.Invalidate();
                 }
             }
@@ -666,14 +665,14 @@ namespace BBMusicPlayer
                 int h = _audioBar.ClientSize.Height;
                 if (w > 0 && h > 0)
                 {
-                    int lx = S(10);
-                    _volIcon.Location = new Point(lx, (h - _volIcon.Height) / 2);
-                    int barLeft = _volIcon.Right + S(8);
-                    int pctW = S(40);
-                    int barRight = w - S(12) - pctW - S(8);
-                    int barW = Math.Max(S(80), barRight - barLeft);
-                    _volumeCtrl.SetBounds(barLeft, (h - _volumeCtrl.Height) / 2, barW, _volumeCtrl.Height);
-                    _volPct.SetBounds(w - S(12) - pctW, (h - S(18)) / 2, pctW, S(18));
+                    int seekLeft = S(10);
+                    int seekRight = w - S(12);
+                    int timeW = S(42);
+                    _timeLeft.SetBounds(seekLeft, (h - S(18)) / 2, timeW, S(18));
+                    _timeRight.SetBounds(Math.Max(seekLeft + timeW, seekRight - timeW), (h - S(18)) / 2, timeW, S(18));
+                    int sbX = _timeLeft.Right + S(6);
+                    int sbW = Math.Max(S(60), _timeRight.Left - S(6) - sbX);
+                    _seekBar.SetBounds(sbX, (h - _seekBar.Height) / 2, sbW, _seekBar.Height);
                 }
             }
         }

@@ -8,7 +8,7 @@ Items under **Unreleased** become the next release's notes.
 
 - **Opus R128 display offset in Gain column & Properties:** applied the same `-5.0 dB` display offset for Opus `r128`-tagged tracks in the playlist `Gain` column (both layouts), sorting, and Track/Album properties while keeping the backend DSP unchanged.
 
-- **Swapped volume & playback rows in Foobar Dense:** moved the volume bar above the playback buttons and removed the `VOLUME` text label.
+- **Swapped seek & volume bars in Foobar Dense:** moved the seek bar onto its own top row and placed the volume bar to the right of the playback buttons (without the `VOLUME` text label).
 
 - **Resume from last played position:** pressing Play after stopping or restarting now resumes the last track at the exact position where playback left off (saved on track change, pause, stop, close, and every 10 seconds while playing).
 
