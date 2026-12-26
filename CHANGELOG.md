@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Swapped volume & playback rows in Foobar Dense:** moved the volume bar above the playback buttons and removed the `VOLUME` text label.
+
 - **Resume from last played position:** pressing Play after stopping or restarting now resumes the last track at the exact position where playback left off (saved on track change, pause, stop, close, and every 10 seconds while playing).
 
 - **Fixed Opus `R128_TRACK_GAIN=0` `+5.0 dB` boost:** ignored placeholder `R128_TRACK_GAIN=0` / `R128_ALBUM_GAIN=0` headers so un-normalized Opus files stay at `+0.0 dB`, while non-zero Opus R128 tags keep full background loudness normalization and display relative to `+0.0 dB` in the ReplayGain pill.

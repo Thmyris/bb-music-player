@@ -521,19 +521,6 @@ namespace BBMusicPlayer
             };
             BorderLine(_audioBar, false, true, false);
 
-            var volLbl = new Label
-            {
-                Text = "VOLUME",
-                AutoSize = false,
-                Width = S(52),
-                Height = S(18),
-                BackColor = UiPalette.BgSurfaceAlt,
-                ForeColor = UiPalette.TextMuted,
-                Font = new Font("Segoe UI Semibold", 7.25f),
-                TextAlign = ContentAlignment.MiddleLeft,
-                Name = "VolLabel",
-            };
-
             _volIcon.Size = new Size(S(24), S(24));
             _volIcon.Interactive = true;
             _volIcon.Cursor = Cursors.Hand;
@@ -550,7 +537,7 @@ namespace BBMusicPlayer
             _volPct.Font = new Font("Segoe UI Semibold", 8f);
             _volPct.TextAlign = ContentAlignment.MiddleRight;
 
-            _audioBar.Controls.AddRange(new Control[] { volLbl, _volIcon, _volumeCtrl, _volPct });
+            _audioBar.Controls.AddRange(new Control[] { _volIcon, _volumeCtrl, _volPct });
             _audioBar.Resize += (s, e) => LayoutFoobarControlBars();
             _shellContainers.Add(_audioBar);
 
@@ -638,8 +625,8 @@ namespace BBMusicPlayer
             // Dock order: Fill first, then Bottom, then Tops (last added sits on top)
             Controls.Add(_mainSplit);
             Controls.Add(status);
-            Controls.Add(_audioBar);
             Controls.Add(_playbackBar);
+            Controls.Add(_audioBar);
             Controls.Add(_header);
 
             LayoutFoobarControlBars();
@@ -678,13 +665,7 @@ namespace BBMusicPlayer
                 int h = _audioBar.ClientSize.Height;
                 if (w > 0 && h > 0)
                 {
-                    int lx = S(14);
-                    var volLbl = _audioBar.Controls["VolLabel"];
-                    if (volLbl != null)
-                    {
-                        volLbl.Location = new Point(lx, (h - volLbl.Height) / 2);
-                        lx = volLbl.Right + S(4);
-                    }
+                    int lx = S(10);
                     _volIcon.Location = new Point(lx, (h - _volIcon.Height) / 2);
                     int barLeft = _volIcon.Right + S(8);
                     int pctW = S(40);
