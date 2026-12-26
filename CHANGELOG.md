@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.24)
+
+- **Windows — Cleaner status bar readout:** removed sample rate (`Hz`) and channel count (`stereo`/`mono`) from the bottom-left status bar so it shows codec, bitrate, and playback time cleanly.
+
 ## v0.24 (2026-12-27)
 
 - **Windows — Embed controls in BB Taskbar option:** added an **Embed controls in BB Taskbar** checkbox (default on) in **Options** synced over the control pipe (`embedInTaskbar` / `set_embed`). Turning it off removes the embed pill from BB Taskbar immediately and shows the player normally in the taskbar/tray.

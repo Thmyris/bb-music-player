@@ -2001,8 +2001,6 @@ namespace BBMusicPlayer
                 if (_engine.IsPaused) parts.Add("Paused");
                 if (!string.IsNullOrWhiteSpace(tr.Codec)) parts.Add(tr.Codec);
                 if (tr.BitrateKbps > 0) parts.Add(tr.BitrateKbps + " kbps");
-                if (tr.SampleRate > 0) parts.Add(tr.SampleRate + " Hz");
-                if (tr.Channels > 0) parts.Add(tr.Channels == 1 ? "mono" : tr.Channels == 2 ? "stereo" : tr.Channels + " ch");
                 long pos = _engine.PositionMs;
                 if (tr.DurationMs > 0 && pos > tr.DurationMs) pos = tr.DurationMs;
                 parts.Add(AppStore.FormatDuration(pos) + " / " + AppStore.FormatDuration(tr.DurationMs));
