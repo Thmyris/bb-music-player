@@ -2,7 +2,7 @@
 # assets). From one build:
 #   release\out\BBMusicPlayer-Portable.zip   a BBMusicPlayer folder with the app: unzip anywhere and run
 #   release\out\BBMusicPlayer-Setup.exe      the installer (Inno Setup 6, release\installer.iss)
-# then, when asked (or with -Publish), publishes both as GitHub release v<version> of Thmyris/bb-music-player-win,
+# then, when asked (or with -Publish), publishes both as GitHub release v<version> of Thmyris/bb-music-player,
 # which the app's updater finds. The release notes are the version's "## v<version> (date)"
 # section (or "## <version>") in CHANGELOG.md. make_release.bat runs this by double-click.
 #
@@ -15,7 +15,7 @@ $App = @{
     Name           = 'BarkBark Music Player'
     # The file names: BBMusicPlayer.exe, BBMusicPlayer-Setup.exe, BBMusicPlayer-Portable.zip.
     Short          = 'BBMusicPlayer'
-    Repo           = 'Thmyris/bb-music-player-win'
+    Repo           = 'Thmyris/bb-music-player'
     # Where the version is written (relative to the project root), and a regex whose first group is it.
     VersionFile    = 'src\App.cs'
     VersionPattern = 'Version = "([^"]+)"'
@@ -60,7 +60,9 @@ Get-ChildItem $out | ForEach-Object { "  {0}  ({1:N0} KB)" -f $_.Name, ($_.Lengt
 
 "[4/4] Publishing..."
 if ($NoPublish) { 'Not published (-NoPublish).'; return }
-$changelog = Get-Content (Join-Path $root 'CHANGELOG.md') -Raw
+$clPath = Join-Path (Split-Path $root -Parent) 'CHANGELOG.md'
+if (-not (Test-Path $clPath)) { $clPath = Join-Path $root 'CHANGELOG.md' }
+$changelog = Get-Content $clPath -Raw
 $m = [regex]::Match($changelog, "(?ms)^## v?$([regex]::Escape($version))(?=[ \t\r\n])[^\r\n]*\r?\n(.*?)(?=^## |\z)")
 if (-not $m.Success) { throw "CHANGELOG.md has no '## v$version' section for the release notes." }
 $notes = Join-Path $out 'notes.md'

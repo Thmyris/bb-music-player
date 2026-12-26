@@ -1,45 +1,83 @@
-<p align="center">
-  <img src="docs/logo.png" width="128" alt="BarkBark Music Player">
-</p>
+<div align="center">
 
-# BarkBark Music Player
+<h1><img src="docs/logo.png" width="44" align="absmiddle" alt=""> BarkBark Music Player</h1>
 
-A lightweight, focused BarkBark Suite Android music player with passive Tailscale PC syncing, full ReplayGain 2.0 (playback + scanning on both phone and PC), Android Auto, MediaStyle notification controls, Bluetooth auto-play, an independent in-app volume slider, and GitHub Releases self-updates.
+A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 2.0 (EBU R128), Tailscale PC sync, tabbed virtual playlists, and a real-time FFT spectrum visualizer.
+
+[![Latest release](https://img.shields.io/github/v/release/Thmyris/bb-music-player?style=for-the-badge&color=2ea043)](https://github.com/Thmyris/bb-music-player/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Thmyris/bb-music-player/releases/latest)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://github.com/Thmyris/bb-music-player/releases/latest)
+[![GitHub stars](https://img.shields.io/github/stars/Thmyris/bb-music-player?style=for-the-badge&logo=github&color=e3b341)](https://github.com/Thmyris/bb-music-player/stargazers)
+
+<img src="docs/screenshots/foobar-dense.png" width="640" alt="BarkBark Music Player for Windows: Foobar Dense layout">
+
+</div>
 
 ## Features
 
-- **Core playback & starred playlists:** Play/Pause, Next, Previous, Seek bar, Shuffle, Repeat (Off / All / One), **★ Starred** filter, YouTube-style quick-star playlists (tap star to add to latest used playlist / **Favorites**, hold star to pick, create, or rename playlists), and a 2-second-cooldown **Yes / No** delete button on **Player** to remove the playing track from your PC music folder via BarkBark Jarvis (Recycle Bin).
-- **Independent in-app volume slider:** Adjust playback volume inside the app independently from Android's system media volume.
-- **ReplayGain 2.0 (EBU R128 @ -18 LUFS):**
-  - Real-time ExoPlayer PCM `AudioProcessor` with `Off`, `Track`, `Album`, and `Auto` (Album sequentially / Track on shuffle) modes, separate preamps for tagged vs. untagged tracks, and peak clipping prevention.
-  - Parses embedded tags from FLAC, Ogg Vorbis, Opus (`R128_*_GAIN` with +5 dB offset), MP3 (ID3v2 `TXXX`/`RVA2` & APEv2), and MP4/M4A.
-  - Built-in **on-device** EBU R128 scanner (`MediaCodec` + ITU-R BS.1770-4) and **PC-side** scanner (`ffmpeg ebur128` with pure-Python WAV fallback) — **Track scan** by default with an optional **Album scan** mode.
-- **Passive Tailscale / LAN PC sync:** Background WorkManager differential sync pulls new/changed tracks and `.m3u`/`.m3u8` + folder playlists from your PC server for offline playback.
-- **Custom & movable music folder:** Displays the exact download location in-app, lets you choose any phone or SD-card folder, or moves your current music folder (with all music inside and automatic rollback/recovery fallback if interrupted) to a new location while preserving playlists and ReplayGain metadata.
-- **Android Auto & Media Notification:** Powered by Jetpack Media3 `MediaLibraryService` for system media notifications, lockscreen controls, and Android Auto browsing/playback.
-- **Bluetooth Auto-Play:** Automatically resumes playback when a Bluetooth audio device connects (with optional comma-separated device name filter).
-- **BarkBark Self-Updater:** In-app update checks from GitHub Releases (supports both public and private repos via guided read-only token setup in Settings).
+**Windows Desktop (`windows/`):** Native `.NET Framework 4.x` WinForms x64 executable (~300 KB, zero Electron bloat) with two switchable layouts (**Foobar Dense** and **Modern Sidebar**), real-time dB-scaled FFT spectrum analyzer, metadata inspector, tabbed virtual playlists with multi-select and drag reordering, instant `waveOut` volume control, global keyboard/mouse hotkeys, hover Back/Forward track switching, pause-after-track cooldown delay, resume-from-last-position, BB Taskbar embedding over named pipe, safe Recycle Bin delete with a 3-second cooldown, and every audio format via `ffmpeg`/`ffprobe`.
 
-## Syncing with BarkBark Jarvis (recommended) or Standalone PC Server
+**Android (`app/`):** Lightweight Kotlin + Jetpack Compose player with Android Auto, MediaStyle lockscreen/notification controls, Bluetooth auto-play, independent in-app volume slider, YouTube-style quick-star playlists, pause-after-track cooldown delay, movable music folder (internal or SD card), and passive Tailscale/LAN PC sync.
 
-1. **With BarkBark Jarvis (no extra server or token needed):**
+**ReplayGain 2.0 (EBU R128 @ -18 LUFS):** Shared across both platforms — `Track (recommended)` default, `Album`, `Auto`, and `Off` modes, dual preamps (`+0.0 dB` default without RG), peak clipping guard, embedded tag parsing (FLAC, Ogg Vorbis, Opus `R128_*_GAIN`, MP3 ID3v2/APEv2, M4A), and built-in **on-device** (`MediaCodec`) and **PC** (`ffmpeg ebur128`) scanners.
+
+**Self-updates:** Both apps check GitHub Releases from this repository — `BBMusicPlayer.apk` on Android, `BBMusicPlayer-Setup.exe` / `BBMusicPlayer-Portable.zip` on Windows.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/modern-sidebar.png" alt="Modern Sidebar layout"><br><b>Modern Sidebar (Windows)</b></td>
+    <td align="center" width="50%"><img src="docs/screenshots/replaygain.png" alt="ReplayGain Settings and scanner"><br><b>ReplayGain 2.0 &amp; Scanner</b></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/pause-delay.png" alt="Pause after track dialog"><br><b>Pause After Track</b></td>
+    <td align="center" width="50%"><img src="docs/screenshots/hotkeys.png" alt="Global Hotkeys dialog"><br><b>Global Hotkeys (Keyboard &amp; Mouse)</b></td>
+  </tr>
+</table>
+
+## Download
+
+Go to the [latest release](https://github.com/Thmyris/bb-music-player/releases/latest) page — every release ships both platforms side by side:
+
+- **Windows:** `BBMusicPlayer-Setup.exe` (installer) or `BBMusicPlayer-Portable.zip`
+- **Android:** `BBMusicPlayer.apk`
+
+## Syncing Android with your PC
+
+1. **With BarkBark Jarvis (recommended — no extra server or token):**
    - Enable **Voice server** and **File hosting & music sync** in BarkBark Jarvis (`Ctrl+Alt+R`), and set your `music` folder.
-   - In BarkBark Music Player **Settings → BarkBark Jarvis / PC Sync Server**, enter your PC's Tailscale Serve address (`pc-name.tailnet.ts.net`), leave the Sync Token blank, and tap **Test** or **Sync Now**.
+   - In Android **Settings → BarkBark Jarvis / PC Sync Server**, enter your PC's Tailscale Serve address (`pc-name.tailnet.ts.net`), leave the Sync Token blank, and tap **Test** or **Sync Now**.
 
 2. **With the standalone PC Sync Server (Tailscale / LAN):**
 
-Zero third-party Python dependencies (Python 3.10+; `ffmpeg` on PATH enables fast PC-side ReplayGain scanning across all formats):
+Zero third-party Python dependencies (Python 3.10+; `ffmpeg` on `PATH` enables fast PC-side ReplayGain scanning across all formats):
 
 ```powershell
 python pc_server/server.py --music "D:\Music" --port 8765 --token "your-secret" --scan-on-start
 ```
 
-Or double-click `Start PC Server.bat` on Windows for guided first-time setup. The server automatically prints your Tailscale IP (`http://100.x.y.z:8765`) and LAN IP to enter in the app's **Settings → BarkBark Jarvis / PC Sync Server**.
+Or double-click `Start PC Server.bat` on Windows for guided first-time setup.
 
-## Build & Tests
+## Building it yourself
+
+### Windows
+
+No SDK or NuGet packages needed (uses the Windows-bundled `.NET Framework 4.x` `csc.exe`):
 
 ```powershell
-# Android unit tests (ReplayGain DSP, tag parser, EBU R128 analyzer, sync client, Bluetooth, updater)
+# Build windows\bin\BBMusicPlayer.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File windows\build.ps1
+
+# Run unit + hidden GUI tests
+powershell -NoProfile -ExecutionPolicy Bypass -File windows\tests\run_tests.ps1
+
+# Build installer + portable zip into windows\release\out\
+powershell -NoProfile -ExecutionPolicy Bypass -File windows\release\make_release.ps1 -NoPublish
+```
+
+### Android
+
+```powershell
+# Unit tests (ReplayGain DSP, tag parser, EBU R128 analyzer, sync client, Bluetooth, updater)
 .\gradlew.bat testDebugUnitTest
 
 # PC server unit & integration tests
@@ -49,8 +87,12 @@ python -m unittest pc_server/test_server.py -v
 .\gradlew.bat assembleRelease
 ```
 
-To regenerate icons (requires `BARKBARK_ASSETS` pointing to the BarkBark suite assets directory):
+### Combined release (APK + Windows installer + portable zip)
 
 ```powershell
-python tools/make_icon.py
+# Build all three artifacts locally into release\out\ and windows\release\out\
+.\release\make_release.ps1 -NoPublish
+
+# Build, commit version bump, push, and publish side by side on GitHub Releases
+.\release\make_release.ps1 -Publish
 ```

@@ -2,6 +2,17 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## v0.21 (2026-12-27)
+
+- **Unified Windows & Android repository:** merged BarkBark Music Player for Windows into `windows/` so every release ships `BBMusicPlayer.apk`, `BBMusicPlayer-Setup.exe`, and `BBMusicPlayer-Portable.zip` side by side on the same GitHub release.
+- **README screenshots & suite layout:** redesigned the README with logo, badges, hero screenshot, and a feature screenshot grid modeled on BarkBark Lossless Video Cutter.
+- **Windows — Foobar Dense layout polish:** kept the playback buttons and volume bar on the upper control row (without the `VOLUME` label) with the full-width seek bar on the lower row, and restored `%` / `RG` pill visibility when switching back from a narrow Modern Sidebar.
+- **Windows — Shared volume step (3% default):** unified the mouse-wheel volume slider and `VolUp`/`VolDown` global hotkeys on `VolumeStepPercent`, synced over the control pipe with BB Taskbar.
+- **Windows — Opus R128 loudness display fix:** ignored placeholder `R128_TRACK_GAIN=0` / `R128_ALBUM_GAIN=0` headers and displayed Opus `r128`-tagged tracks relative to `+0.0 dB` in the ReplayGain pill, `Gain` column, sorting, and Properties while keeping background DSP intact.
+- **Windows — Resume from last played position:** pressing Play after stopping or restarting resumes the last track and position (saved on track change, pause, stop, close, and every 10 seconds while playing).
+- **Windows — Delay pill, mouse Back/Forward & pipe fixes:** kept the **Pause after track** (`Delay`) pill always visible in Modern Sidebar, added hover mouse Back/Forward track switching, fixed the BB Taskbar named-pipe handshake deadlock, and fixed the Modern Sidebar status banner overlap.
+- **Windows — Playback, layouts & dark UI updates since v0.2:** added pause-after-track delay with countdown, separate playback and seek rows, instant `waveOut` volume/mute, switchable Foobar Dense and Modern Sidebar layouts, global keyboard/mouse hotkeys, higher-resolution FFT spectrum analyzer, multi-select drag reordering, and consistent dark dialogs/menus. (Full earlier desktop history is in `windows/CHANGELOG.md`.)
+
 ## v0.20 (2026-12-26)
 
 - **Pause after track with countdown & random delay:** added a configurable delay between tracks (seconds input, `15s` / `3m` / `10m` / `15m` quick presets, optional random min–max range per track, and auto-saving). Available from the **Delay** pill on **Player** and the collapsible **Pause after track** card in **Settings**, with a live countdown banner (**Play Now** / **Stop**) while waiting between tracks.

@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.2)
+## v0.21 (2026-12-27)
 
 - **Shared global volume step (3% default):** unified the mouse-wheel volume slider and `VolUp`/`VolDown` global hotkeys on `Settings.VolumeStepPercent` (default **3%**, synced over the control pipe with BB Taskbar via `volumeStepPercent` / `set_vol_step`).
 

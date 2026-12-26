@@ -5,8 +5,8 @@ using System.Reflection;
 [assembly: AssemblyTitle("BarkBark Music Player")]
 [assembly: AssemblyProduct("BarkBark Music Player")]
 [assembly: AssemblyMetadata("BarkBark.Name", "BarkBark Music Player")]
-[assembly: AssemblyMetadata("BarkBark.Version", "0.2")]
-[assembly: AssemblyMetadata("BarkBark.Repo", "Thmyris/bb-music-player-win")]
+[assembly: AssemblyMetadata("BarkBark.Version", "0.21")]
+[assembly: AssemblyMetadata("BarkBark.Repo", "Thmyris/bb-music-player")]
 [assembly: AssemblyMetadata("BarkBark.Short", "BBMusicPlayer")]
 
 namespace BBMusicPlayer
@@ -15,8 +15,8 @@ namespace BBMusicPlayer
     {
         public const string Name = "BarkBark Music Player";
         public const string ShortName = "BBMusicPlayer";
-        public const string Version = "0.2";
-        public const string Repo = "Thmyris/bb-music-player-win";
+        public const string Version = "0.21";
+        public const string Repo = "Thmyris/bb-music-player";
 
         public static string DataDir
         {

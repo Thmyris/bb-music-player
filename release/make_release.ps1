@@ -1,14 +1,16 @@
 <#
 .SYNOPSIS
-  Make a release of BarkBark Music Player: build release\out\BBMusicPlayer.apk, then (when asked, or with -Publish)
-  publish it as GitHub release v<version> of Thmyris/bb-music-player, which the app's update check finds.
-  The BarkBark suite's Android standard (android/README.md in the suite assets).
+  Make a unified release of BarkBark Music Player: build release\out\BBMusicPlayer.apk plus
+  windows\release\out\BBMusicPlayer-Setup.exe and BBMusicPlayer-Portable.zip, then (when asked,
+  or with -Publish) publish all three side by side as GitHub release v<version> of
+  Thmyris/bb-music-player.
 
 .DESCRIPTION
-  By default every build raises versionName by 0.01 (via next_version.ps1), renames CHANGELOG.md's
-  "## Unreleased" section to "## v<new> (today)", builds, and commits the version change (rolling
-  both files back if Gradle fails). Pass -Current to build and publish the version already in
-  app\build.gradle.kts without bumping.
+  By default every build raises versionName by 0.01 (via next_version.ps1), updates
+  windows\src\App.cs to match, renames CHANGELOG.md's "## Unreleased" section to
+  "## v<new> (today)", builds both platforms, and commits the version change (rolling files
+  back if either build fails). Pass -Current to build and publish the version already in
+  app\build.gradle.kts and windows\src\App.cs without bumping.
 
 .EXAMPLE
   .\release\make_release.ps1
@@ -17,7 +19,7 @@
 .EXAMPLE
   .\release\make_release.ps1 -NoPublish
 #>
-param([switch]$Publish, [switch]$NoPublish, [switch]$Current)
+param([switch]$Publish, [switch]$NoPublish, [switch]$Current, [switch]$NoWindows)
 # Not "Stop": in PowerShell 5.1 that turns Gradle's harmless stderr lines into fatal errors.
 $ErrorActionPreference = "Continue"
 $Repo = 'Thmyris/bb-music-player'
@@ -26,57 +28,95 @@ $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $PSScriptRoot "out"
 
 $gradleFile = Join-Path $root "app\build.gradle.kts"
+$winAppFile = Join-Path $root "windows\src\App.cs"
 $changelogFile = Join-Path $root "CHANGELOG.md"
 $utf8 = New-Object Text.UTF8Encoding $false
 
 $old = (Select-String -Path $gradleFile -Pattern 'versionName = "([^"]+)"').Matches[0].Groups[1].Value
 if (-not $old) { throw "No versionName found in app\build.gradle.kts." }
 
+$gradleOrig = [IO.File]::ReadAllText($gradleFile, [Text.Encoding]::UTF8)
+$winAppOrig = if (Test-Path $winAppFile) { [IO.File]::ReadAllText($winAppFile, [Text.Encoding]::UTF8) } else { $null }
+$changelogOrig = [IO.File]::ReadAllText($changelogFile, [Text.Encoding]::UTF8)
+
 if ($Current) {
     $version = $old
     $tag = "v$version"
     "Release BarkBark Music Player $tag (current version)"
-    "[1/2] Building..."
-    & (Join-Path $root "gradlew.bat") -p $root assembleRelease
-    if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 } else {
     $version = & (Join-Path $PSScriptRoot "next_version.ps1") $old
     $tag = "v$version"
     "Release BarkBark Music Player $tag (was v$old)"
 
-    $gradleText = [IO.File]::ReadAllText($gradleFile, [Text.Encoding]::UTF8)
-    $changelogText = [IO.File]::ReadAllText($changelogFile, [Text.Encoding]::UTF8)
     $heading = "## v$version ($(Get-Date -Format 'yyyy-MM-dd'))"
-    $newChangelog = [regex]::Replace($changelogText, '(?m)^## Unreleased[^\r\n]*', $heading, 1)
-    if ($newChangelog -eq $changelogText) {
-        $nl = if ($changelogText -match "\r\n") { "`r`n" } else { "`n" }
-        $first = [regex]::Match($changelogText, '(?m)^## ')
+    $newChangelog = [regex]::Replace($changelogOrig, '(?m)^## Unreleased[^\r\n]*', $heading, 1)
+    if ($newChangelog -eq $changelogOrig) {
+        $nl = if ($changelogOrig -match "\r\n") { "`r`n" } else { "`n" }
+        $first = [regex]::Match($changelogOrig, '(?m)^## ')
         if (-not $first.Success) { throw "CHANGELOG.md has no '## ' sections to put $tag above." }
-        $newChangelog = $changelogText.Insert($first.Index, "$heading$nl$nl- No changes you'd notice.$nl$nl")
+        $newChangelog = $changelogOrig.Insert($first.Index, "$heading$nl$nl- No changes you'd notice.$nl$nl")
     }
-    [IO.File]::WriteAllText($gradleFile, $gradleText.Replace("versionName = `"$old`"", "versionName = `"$version`""), $utf8)
+    [IO.File]::WriteAllText($gradleFile, $gradleOrig.Replace("versionName = `"$old`"", "versionName = `"$version`""), $utf8)
+    if ($winAppOrig) {
+        $newWinApp = [regex]::Replace($winAppOrig, 'BarkBark\.Version", "[^"]+"', "BarkBark.Version`", `"$version`"")
+        $newWinApp = [regex]::Replace($newWinApp, 'public const string Version = "[^"]+"', "public const string Version = `"$version`"")
+        [IO.File]::WriteAllText($winAppFile, $newWinApp, $utf8)
+    }
     [IO.File]::WriteAllText($changelogFile, $newChangelog, $utf8)
+}
 
-    "[1/2] Building..."
-    & (Join-Path $root "gradlew.bat") -p $root assembleRelease
-    if ($LASTEXITCODE -ne 0) {
-        [IO.File]::WriteAllText($gradleFile, $gradleText, $utf8)
-        [IO.File]::WriteAllText($changelogFile, $changelogText, $utf8)
-        throw "Build failed. The version stays v$old."
+function Restore-VersionFiles {
+    if (-not $Current) {
+        [IO.File]::WriteAllText($gradleFile, $gradleOrig, $utf8)
+        if ($winAppOrig) { [IO.File]::WriteAllText($winAppFile, $winAppOrig, $utf8) }
+        [IO.File]::WriteAllText($changelogFile, $changelogOrig, $utf8)
     }
-    & git -C $root commit --quiet -m "Release $tag" -- app/build.gradle.kts CHANGELOG.md
-    if ($LASTEXITCODE -ne 0) { throw "Couldn't commit the version change." }
+}
+
+"[1/3] Building Android APK..."
+& (Join-Path $root "gradlew.bat") -p $root assembleRelease
+if ($LASTEXITCODE -ne 0) {
+    Restore-VersionFiles
+    throw "Android build failed. The version stays v$old."
 }
 
 $built = Join-Path $root "app\build\outputs\apk\release\app-release.apk"
-if (-not (Test-Path $built)) { throw "No APK at $built." }
+if (-not (Test-Path $built)) {
+    Restore-VersionFiles
+    throw "No APK at $built."
+}
 New-Item -ItemType Directory -Force $out | Out-Null
 $apk = Join-Path $out "BBMusicPlayer.apk"
 Copy-Item $built $apk -Force
 $mb = [math]::Round((Get-Item $apk).Length / 1MB, 1)
-"BarkBark Music Player $tag -> $apk ($mb MB)"
+"  Android: $apk ($mb MB)"
 
-"[2/2] Publishing..."
+$assets = @($apk)
+if (-not $NoWindows -and (Test-Path (Join-Path $root "windows\release\make_release.ps1"))) {
+    "[2/3] Building Windows installer + portable zip..."
+    & (Join-Path $root "windows\release\make_release.ps1") -NoPublish
+    if ($LASTEXITCODE -ne 0) {
+        Restore-VersionFiles
+        throw "Windows build failed. The version stays v$old."
+    }
+    $winSetup = Join-Path $root "windows\release\out\BBMusicPlayer-Setup.exe"
+    $winPortable = Join-Path $root "windows\release\out\BBMusicPlayer-Portable.zip"
+    if (-not (Test-Path $winSetup) -or -not (Test-Path $winPortable)) {
+        Restore-VersionFiles
+        throw "Windows release artifacts are missing."
+    }
+    $assets += $winSetup
+    $assets += $winPortable
+} else {
+    "[2/3] Skipping Windows build."
+}
+
+if (-not $Current) {
+    & git -C $root commit --quiet -m "Release $tag" -- app/build.gradle.kts windows/src/App.cs CHANGELOG.md
+    if ($LASTEXITCODE -ne 0) { throw "Couldn't commit the version change." }
+}
+
+"[3/3] Publishing..."
 if ($NoPublish) { "Not published (-NoPublish)."; return }
 if ($RequireGoogleServices -and -not (Test-Path (Join-Path $root "app\google-services.json"))) {
     throw "No app\google-services.json, so this build has no cloud sync. Set it up (README) before publishing."
@@ -87,7 +127,7 @@ if (-not $m.Success) { throw "CHANGELOG.md has no '## v$version' section for the
 $notes = Join-Path $out "notes.md"
 [IO.File]::WriteAllText($notes, $m.Groups[1].Value.Trim(), $utf8)
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-    "The GitHub CLI (gh) is not installed: upload BBMusicPlayer.apk to a new release yourself."
+    "The GitHub CLI (gh) is not installed: upload the release files yourself."
     return
 }
 & gh release view $tag --repo $Repo *> $null
@@ -99,6 +139,7 @@ if (-not $Publish) {
 $head = (& git -C $root rev-parse HEAD).Trim()
 & git -C $root push --quiet
 if ($LASTEXITCODE -ne 0) { throw "git push failed, so $tag is not published." }
-& gh release create $tag $apk --repo $Repo --target $head --title $tag --notes-file $notes
+$ghArgs = @('release', 'create', $tag) + $assets + @('--repo', $Repo, '--target', $head, '--title', $tag, '--notes-file', $notes)
+& gh @ghArgs
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
-"Published $tag. Phones find it within a day, or at once with Check for updates."
+"Published $tag with $($assets.Count) assets to $Repo."
