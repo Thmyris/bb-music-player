@@ -241,6 +241,17 @@ internal static class TestRunner
             }
             form.SetLayoutForTest(UiLayout.ModernSidebar);
             Application.DoEvents();
+            var modernHero = typeof(MainForm).GetField("_hero", flags).GetValue(form) as Control;
+            var modernBanner = typeof(MainForm).GetField("_statusBanner", flags).GetValue(form) as Label;
+            Assert(modernBanner != null && modernHero != null, "Expected hero and statusBanner in Modern Sidebar");
+            Assert(modernBanner.Dock == DockStyle.None,
+                "Modern Sidebar statusBanner must not stay docked after switching from Foobar Dense (got " + modernBanner.Dock + ")");
+            Assert(modernBanner.Top >= Gfx.S(94),
+                "Modern Sidebar statusBanner overlaps hero playlist title/subtitle: top=" + modernBanner.Top + " expected>=" + Gfx.S(94));
+            Assert(modernBanner.Bottom <= modernHero.ClientSize.Height,
+                "Modern Sidebar statusBanner clips past hero bottom: bottom=" + modernBanner.Bottom + " heroH=" + modernHero.ClientSize.Height);
+            modernBanner.Text = "Paused after track  \u2022  Next in 0:15";
+            Application.DoEvents();
             using (var bmp = QuietWindows.GrabWindow(form.Handle))
             {
                 if (bmp != null) bmp.Save(Path.Combine(outDir, "main_window_modern.png"));

@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Modern Sidebar status banner no longer overlaps playlist title:** fixed a bug where switching from Foobar Dense to Modern Sidebar left the status banner (such as "Paused after track" countdown text) stretched across the playlist header behind the playlist name.
+
 - **Embedded taskbar control & minimize to tray:** added a direct named-pipe server for BB Taskbar integration and single-instance launching; minimizing hides to the system tray when standalone, or exclusively to the BB Taskbar music pill (no tray icon, no separate taskbar window button) when embedded mode is active.
 
 - **Header Order button no longer clipped on launch:** fixed a layout bug where the Search box overlapped the Order dropdown when the app first opened in Foobar Dense mode.

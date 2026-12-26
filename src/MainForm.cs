@@ -821,6 +821,8 @@ namespace BBMusicPlayer
             _spectrum.BackColor = Color.Transparent;
             _spectrum.ShowGrid = false;
             _spectrum.Visible = _specVisible;
+            _statusBanner.Dock = DockStyle.None;
+            _statusBanner.Padding = Padding.Empty;
             _statusBanner.AutoSize = false;
             _statusBanner.BackColor = Color.Transparent;
             _statusBanner.ForeColor = UiPalette.AccentBright;
