@@ -828,10 +828,24 @@ namespace BBMusicPlayer
             if (ev != null) ev();
         }
 
+        internal static float DisplayGainDb(Track t, float rawDb)
+        {
+            if (t != null &&
+                !string.IsNullOrEmpty(t.FilePath) &&
+                t.FilePath.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) &&
+                t.ReplayGain != null &&
+                string.Equals(t.ReplayGain.Source, "r128", StringComparison.OrdinalIgnoreCase))
+            {
+                return rawDb - 5.0f;
+            }
+            return rawDb;
+        }
+
         private static float GainOf(Track t)
         {
             if (t.ReplayGain == null || !t.ReplayGain.HasAnyGain) return float.MinValue;
-            return t.ReplayGain.TrackGainDb ?? t.ReplayGain.AlbumGainDb ?? 0f;
+            float raw = t.ReplayGain.TrackGainDb ?? t.ReplayGain.AlbumGainDb ?? 0f;
+            return DisplayGainDb(t, raw);
         }
 
         private static string ArtistAlbum(Track t)
@@ -940,7 +954,7 @@ namespace BBMusicPlayer
                         case ColGain:
                             if (tr.ReplayGain != null && tr.ReplayGain.HasAnyGain)
                             {
-                                float gv = tr.ReplayGain.TrackGainDb ?? tr.ReplayGain.AlbumGainDb ?? 0f;
+                                float gv = DisplayGainDb(tr, tr.ReplayGain.TrackGainDb ?? tr.ReplayGain.AlbumGainDb ?? 0f);
                                 TextRenderer.DrawText(g, string.Format("{0:+0.0;-0.0;+0.0} dB", gv), _rowFont, cell,
                                     isSelected || isPlaying ? UiPalette.AccentBright : Gfx.Mix(UiPalette.TextSecondary, UiPalette.AccentBright, 0.45f), flags);
                             }
@@ -1039,7 +1053,7 @@ namespace BBMusicPlayer
 
                 if (tr.ReplayGain != null && tr.ReplayGain.HasAnyGain)
                 {
-                    float gv = tr.ReplayGain.TrackGainDb ?? tr.ReplayGain.AlbumGainDb ?? 0f;
+                    float gv = DisplayGainDb(tr, tr.ReplayGain.TrackGainDb ?? tr.ReplayGain.AlbumGainDb ?? 0f);
                     string gt = string.Format("{0:+0.0;-0.0;+0.0} dB", gv);
                     int cw = TextRenderer.MeasureText(g, gt, _subFont, Size.Empty, TextFormatFlags.NoPadding).Width + Gfx.S(14);
                     int ch = Gfx.S(20);
@@ -1242,9 +1256,9 @@ namespace BBMusicPlayer
                 if (rg != null && rg.HasAnyGain)
                 {
                     Section("ReplayGain");
-                    if (rg.TrackGainDb.HasValue) Add("Track gain", string.Format("{0:+0.00;-0.00;+0.00} dB", rg.TrackGainDb.Value));
+                    if (rg.TrackGainDb.HasValue) Add("Track gain", string.Format("{0:+0.00;-0.00;+0.00} dB", VirtualPlaylistView.DisplayGainDb(track, rg.TrackGainDb.Value)));
                     if (rg.TrackPeak.HasValue) Add("Track peak", rg.TrackPeak.Value.ToString("0.000000"));
-                    if (rg.AlbumGainDb.HasValue) Add("Album gain", string.Format("{0:+0.00;-0.00;+0.00} dB", rg.AlbumGainDb.Value));
+                    if (rg.AlbumGainDb.HasValue) Add("Album gain", string.Format("{0:+0.00;-0.00;+0.00} dB", VirtualPlaylistView.DisplayGainDb(track, rg.AlbumGainDb.Value)));
                     if (rg.AlbumPeak.HasValue) Add("Album peak", rg.AlbumPeak.Value.ToString("0.000000"));
                     Add("Source", rg.Source);
                 }
