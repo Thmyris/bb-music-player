@@ -131,6 +131,92 @@ namespace BBMusicPlayer
         }
     }
 
+    public enum UiLayout
+    {
+        FoobarDense = 0,
+        ModernSidebar = 1,
+    }
+
+    public sealed class HotkeyBinding
+    {
+        public string ActionId { get; set; }
+        public bool Ctrl { get; set; }
+        public bool Alt { get; set; }
+        public bool Shift { get; set; }
+        public bool Win { get; set; }
+        public int KeyCode { get; set; }
+        public string MouseButton { get; set; } // "", "XButton1", "XButton2", "Middle", "WheelUp", "WheelDown"
+        public bool Suppress { get; set; }
+
+        public HotkeyBinding()
+        {
+            ActionId = "";
+            MouseButton = "";
+            Suppress = true;
+        }
+
+        public bool IsBound
+        {
+            get { return KeyCode != 0 || !string.IsNullOrEmpty(MouseButton); }
+        }
+
+        public HotkeyBinding Clone()
+        {
+            return new HotkeyBinding
+            {
+                ActionId = ActionId,
+                Ctrl = Ctrl,
+                Alt = Alt,
+                Shift = Shift,
+                Win = Win,
+                KeyCode = KeyCode,
+                MouseButton = MouseButton ?? "",
+                Suppress = Suppress,
+            };
+        }
+
+        public string DisplayText()
+        {
+            if (!IsBound) return "Not set";
+            var parts = new List<string>();
+            if (Ctrl) parts.Add("Ctrl");
+            if (Alt) parts.Add("Alt");
+            if (Shift) parts.Add("Shift");
+            if (Win) parts.Add("Win");
+            if (!string.IsNullOrEmpty(MouseButton))
+            {
+                switch (MouseButton)
+                {
+                    case "XButton1": parts.Add("Mouse4 (Back)"); break;
+                    case "XButton2": parts.Add("Mouse5 (Forward)"); break;
+                    case "Middle": parts.Add("Middle Click"); break;
+                    case "WheelUp": parts.Add("Wheel Up"); break;
+                    case "WheelDown": parts.Add("Wheel Down"); break;
+                    default: parts.Add(MouseButton); break;
+                }
+            }
+            else if (KeyCode != 0)
+            {
+                var k = (System.Windows.Forms.Keys)KeyCode;
+                switch (k)
+                {
+                    case System.Windows.Forms.Keys.MediaPlayPause: parts.Add("Media Play/Pause"); break;
+                    case System.Windows.Forms.Keys.MediaStop: parts.Add("Media Stop"); break;
+                    case System.Windows.Forms.Keys.MediaPreviousTrack: parts.Add("Media Prev"); break;
+                    case System.Windows.Forms.Keys.MediaNextTrack: parts.Add("Media Next"); break;
+                    case System.Windows.Forms.Keys.VolumeUp: parts.Add("Volume Up"); break;
+                    case System.Windows.Forms.Keys.VolumeDown: parts.Add("Volume Down"); break;
+                    case System.Windows.Forms.Keys.VolumeMute: parts.Add("Volume Mute"); break;
+                    case System.Windows.Forms.Keys.Oemtilde: parts.Add("~"); break;
+                    case System.Windows.Forms.Keys.OemMinus: parts.Add("-"); break;
+                    case System.Windows.Forms.Keys.Oemplus: parts.Add("+"); break;
+                    default: parts.Add(k.ToString()); break;
+                }
+            }
+            return string.Join(" + ", parts);
+        }
+    }
+
     public sealed class AppSettings
     {
         public float Volume { get; set; }
@@ -145,6 +231,10 @@ namespace BBMusicPlayer
         public bool CheckUpdatesAuto { get; set; }
         public long LastUpdateCheckUnix { get; set; }
         public string SkippedVersion { get; set; }
+        public UiLayout Layout { get; set; }
+        public int SpectrumBarCount { get; set; }
+        public bool GlobalHotkeysEnabled { get; set; }
+        public List<HotkeyBinding> Hotkeys { get; set; }
 
         public AppSettings()
         {
@@ -160,6 +250,47 @@ namespace BBMusicPlayer
             CheckUpdatesAuto = true;
             LastUpdateCheckUnix = 0;
             SkippedVersion = "";
+            Layout = UiLayout.FoobarDense;
+            SpectrumBarCount = 64;
+            GlobalHotkeysEnabled = true;
+            Hotkeys = CreateDefaultHotkeys();
+        }
+
+        public static List<HotkeyBinding> CreateDefaultHotkeys()
+        {
+            return new List<HotkeyBinding>
+            {
+                new HotkeyBinding { ActionId = "PlayPause", KeyCode = (int)System.Windows.Forms.Keys.MediaPlayPause, Suppress = true },
+                new HotkeyBinding { ActionId = "Stop", KeyCode = (int)System.Windows.Forms.Keys.MediaStop, Suppress = true },
+                new HotkeyBinding { ActionId = "Prev", KeyCode = (int)System.Windows.Forms.Keys.MediaPreviousTrack, Suppress = true },
+                new HotkeyBinding { ActionId = "Next", KeyCode = (int)System.Windows.Forms.Keys.MediaNextTrack, Suppress = true },
+                new HotkeyBinding { ActionId = "VolUp", Ctrl = true, Alt = true, KeyCode = (int)System.Windows.Forms.Keys.Up, Suppress = true },
+                new HotkeyBinding { ActionId = "VolDown", Ctrl = true, Alt = true, KeyCode = (int)System.Windows.Forms.Keys.Down, Suppress = true },
+                new HotkeyBinding { ActionId = "Mute", Ctrl = true, Alt = true, KeyCode = (int)System.Windows.Forms.Keys.M, Suppress = true },
+                new HotkeyBinding { ActionId = "SeekBack", Ctrl = true, Alt = true, KeyCode = (int)System.Windows.Forms.Keys.Left, Suppress = true },
+                new HotkeyBinding { ActionId = "SeekForward", Ctrl = true, Alt = true, KeyCode = (int)System.Windows.Forms.Keys.Right, Suppress = true },
+                new HotkeyBinding { ActionId = "CycleOrder", Ctrl = true, Alt = true, KeyCode = (int)System.Windows.Forms.Keys.O, Suppress = true },
+            };
+        }
+
+        public void EnsureHotkeyDefaults()
+        {
+            var defaults = CreateDefaultHotkeys();
+            if (Hotkeys == null)
+            {
+                Hotkeys = defaults;
+                return;
+            }
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var h in Hotkeys)
+            {
+                if (h != null && !string.IsNullOrEmpty(h.ActionId)) seen.Add(h.ActionId);
+                if (h != null && h.MouseButton == null) h.MouseButton = "";
+            }
+            foreach (var d in defaults)
+            {
+                if (!seen.Contains(d.ActionId)) Hotkeys.Add(d);
+            }
         }
     }
 
@@ -195,6 +326,8 @@ namespace BBMusicPlayer
                         if (s.ReplayGain == null) s.ReplayGain = new ReplayGainSettings();
                         if (s.LibraryFolders == null) s.LibraryFolders = new List<string>();
                         s.Volume = Math.Max(0f, Math.Min(1f, s.Volume));
+                        if (s.SpectrumBarCount < 8 || s.SpectrumBarCount > 256) s.SpectrumBarCount = 64;
+                        s.EnsureHotkeyDefaults();
                         return s;
                     }
                 }

@@ -3,14 +3,97 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace BBMusicPlayer
 {
     /// <summary>
-    /// Dense foobar-style virtual track table: single-line rows, resizable columns (drag the header
-    /// dividers), sortable headers, playing marker column, overlay scrollbar, and file drag &amp; drop.
-    /// Rendering is O(visible rows), so 100k+ tracks stay smooth.
+    /// Semi-transparent ghost preview window shown under the cursor while dragging tracks to reorder.
+    /// Uses WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW so it never steals focus or blocks mouse hits.
+    /// </summary>
+    internal sealed class DragGhostWindow : Form
+    {
+        private string _title = "";
+        private string _subtitle = "";
+        private readonly Font _titleFont = new Font("Segoe UI Semibold", 9f);
+        private readonly Font _subFont = new Font("Segoe UI", 8f);
+
+        public DragGhostWindow()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            Opacity = 0.88;
+            Size = new Size(Gfx.S(250), Gfx.S(44));
+            BackColor = UiPalette.BgSurfaceAlt;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x00000020 | 0x00000080 | 0x08000000; // WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+
+        public void SetContent(string title, string subtitle)
+        {
+            _title = title ?? "";
+            _subtitle = subtitle ?? "";
+            int w = TextRenderer.MeasureText(_title, _titleFont).Width + Gfx.S(42);
+            if (_subtitle.Length > 0)
+                w = Math.Max(w, TextRenderer.MeasureText(_subtitle, _subFont).Width + Gfx.S(42));
+            w = Math.Max(Gfx.S(150), Math.Min(Gfx.S(340), w));
+            Size = new Size(w, _subtitle.Length > 0 ? Gfx.S(46) : Gfx.S(32));
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(UiPalette.BgSurfaceAlt);
+            using (var p = new Pen(UiPalette.Accent, 1.5f))
+                g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            using (var bar = new SolidBrush(UiPalette.Accent))
+                g.FillRectangle(bar, 0, 0, Gfx.S(4), Height);
+
+            int textX = Gfx.S(12);
+            int textW = Math.Max(20, Width - textX - Gfx.S(10));
+            var flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+            if (_subtitle.Length > 0)
+            {
+                TextRenderer.DrawText(g, _title, _titleFont, new Rectangle(textX, Gfx.S(5), textW, Gfx.S(20)), UiPalette.TextHeading, flags);
+                TextRenderer.DrawText(g, _subtitle, _subFont, new Rectangle(textX, Gfx.S(24), textW, Gfx.S(17)), UiPalette.AccentBright, flags);
+            }
+            else
+            {
+                TextRenderer.DrawText(g, _title, _titleFont, new Rectangle(textX, 0, textW, Height), UiPalette.TextHeading, flags);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _titleFont.Dispose();
+                _subFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Virtual owner-drawn track table with full multi-select (Ctrl+A, Ctrl+Click, Shift+Click / Shift+Arrows),
+    /// dynamic drag-and-drop reordering with floating ghost preview and insertion line,
+    /// resizable/sortable columns, playing marker, and file drag &amp; drop.
+    /// Supports both dense single-line (Foobar Dense) and roomy two-line (Modern Sidebar) row styles.
     /// </summary>
     public sealed class VirtualPlaylistView : Control
     {
@@ -33,15 +116,16 @@ namespace BBMusicPlayer
 
         private readonly Column[] _cols =
         {
-            new Column("", Gfx.S(24), Gfx.S(18), false, -1),
+            new Column("", Gfx.S(26), Gfx.S(18), false, -1),
             new Column("Title / track artist", Gfx.S(400), Gfx.S(80), false, SortTitle),
             new Column("Duration", Gfx.S(64), Gfx.S(44), true, SortDuration),
             new Column("Artist / album", Gfx.S(230), Gfx.S(60), false, SortArtist),
-            new Column("Gain", Gfx.S(70), Gfx.S(40), true, SortGain),
+            new Column("Gain", Gfx.S(72), Gfx.S(40), true, SortGain),
         };
 
-        private readonly int HeaderHeight = Gfx.S(22);
-        private readonly int RowHeight = Gfx.S(21);
+        private bool _compactMode = true;
+        private int HeaderHeight { get { return _compactMode ? Gfx.S(23) : Gfx.S(30); } }
+        private int RowHeight { get { return _compactMode ? Gfx.S(21) : Gfx.S(44); } }
         private readonly int ScrollBarWidth = Gfx.S(12);
         private readonly int CellPad = Gfx.S(6);
         private readonly int DividerGrab = Gfx.S(4);
@@ -50,26 +134,43 @@ namespace BBMusicPlayer
         private bool _draggingScroll;
         private bool _scrollHover;
         private List<Track> _tracks = new List<Track>();
-        private int _selectedIndex = -1;
+        private readonly HashSet<int> _selected = new HashSet<int>();
+        private int _selectedIndex = -1; // focused/primary row
+        private int _anchorIndex = -1;   // shift-select anchor
         private int _hoveredIndex = -1;
         private string _playingTrackId;
         private bool _isPlayingPaused;
 
+        // Column resize state
         private int _resizeCol = -1;
         private int _resizeStartX;
         private int _resizeStartW;
         private int _dividerHover = -1;
 
+        // Track reorder drag state
+        private bool _pendingRowClick;
+        private int _pendingRowIdx = -1;
+        private Point _dragStartPt;
+        private bool _reordering;
+        private int _dropInsertIndex = -1;
+        private DragGhostWindow _ghost;
+        private readonly Timer _autoScrollTimer = new Timer { Interval = 45 };
+        private int _autoScrollDir;
+
         private readonly Font _headerFont = new Font("Segoe UI", 8.25f);
         private readonly Font _rowFont = new Font("Segoe UI", 9f);
         private readonly Font _rowBoldFont = new Font("Segoe UI Semibold", 9f);
+        private readonly Font _modernTitleFont = new Font("Segoe UI", 9.5f);
+        private readonly Font _modernTitleBold = new Font("Segoe UI Semibold", 9.5f);
+        private readonly Font _subFont = new Font("Segoe UI", 8.25f);
 
         private readonly Brush _windowBg = new SolidBrush(UiPalette.BgWindow);
         private readonly Brush _headerBg = new SolidBrush(UiPalette.BgHeader);
         private readonly Pen _borderPen = new Pen(UiPalette.Border);
         private readonly Brush _hoverBg = new SolidBrush(UiPalette.BgHover);
         private readonly Brush _selectedBg = new SolidBrush(UiPalette.BgSelected);
-        private readonly Pen _focusPen = new Pen(Color.FromArgb(150, UiPalette.Accent));
+        private readonly Pen _focusPen = new Pen(Color.FromArgb(145, UiPalette.Accent));
+        private readonly Brush _accentBrush = new SolidBrush(UiPalette.Accent);
         private readonly Brush _playGlyphBrush = new SolidBrush(UiPalette.AccentBright);
         private readonly Brush _scrollTrackBrush = new SolidBrush(Color.FromArgb(20, 20, 28));
         private readonly Brush _scrollBrush = new SolidBrush(Color.FromArgb(58, 58, 78));
@@ -80,12 +181,28 @@ namespace BBMusicPlayer
 
         public string EmptyTitle = "Playlist is empty";
         public string EmptyHint = "Drop music files or folders here, or press Ctrl+D to add a folder";
+        public bool AllowReorder = true;
 
         public event Action<int> TrackActivated;
         public event Action<int> SelectionChanged;
         public event Action<int> RemoveRequested;
         public event Action<string[]> FilesDropped;
         public event Action<int, Point> TrackContextMenuRequested;
+        public event Action TracksReordered;
+
+        public bool CompactMode
+        {
+            get { return _compactMode; }
+            set
+            {
+                if (_compactMode == value) return;
+                _compactMode = value;
+                UpdateScrollBar();
+                Invalidate();
+            }
+        }
+
+        public int SelectedCount { get { return _selected.Count; } }
 
         public int SelectedIndex
         {
@@ -93,14 +210,14 @@ namespace BBMusicPlayer
             set
             {
                 int next = (_tracks.Count == 0) ? -1 : Math.Max(-1, Math.Min(_tracks.Count - 1, value));
-                if (next != _selectedIndex)
-                {
-                    _selectedIndex = next;
-                    EnsureVisible(_selectedIndex);
-                    Invalidate();
-                    var h = SelectionChanged;
-                    if (h != null) h(_selectedIndex);
-                }
+                _selected.Clear();
+                if (next >= 0) _selected.Add(next);
+                _selectedIndex = next;
+                _anchorIndex = next;
+                if (next >= 0) EnsureVisible(next);
+                Invalidate();
+                var h = SelectionChanged;
+                if (h != null) h(_selectedIndex);
             }
         }
 
@@ -109,18 +226,51 @@ namespace BBMusicPlayer
             get { return (_selectedIndex >= 0 && _selectedIndex < _tracks.Count) ? _tracks[_selectedIndex] : null; }
         }
 
+        public List<int> GetSelectedIndices()
+        {
+            var list = new List<int>(_selected.Count);
+            foreach (int i in _selected)
+                if (i >= 0 && i < _tracks.Count) list.Add(i);
+            list.Sort();
+            return list;
+        }
+
+        public List<Track> GetSelectedTracks()
+        {
+            var indices = GetSelectedIndices();
+            var list = new List<Track>(indices.Count);
+            foreach (int i in indices) list.Add(_tracks[i]);
+            return list;
+        }
+
+        public void SelectAll()
+        {
+            _selected.Clear();
+            for (int i = 0; i < _tracks.Count; i++) _selected.Add(i);
+            if (_tracks.Count > 0 && _selectedIndex < 0) _selectedIndex = 0;
+            if (_tracks.Count > 0 && _anchorIndex < 0) _anchorIndex = 0;
+            Invalidate();
+            var h = SelectionChanged;
+            if (h != null) h(_selectedIndex);
+        }
+
         public VirtualPlaylistView()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             BackColor = UiPalette.BgWindow;
             AllowDrop = true;
+            _autoScrollTimer.Tick += OnAutoScrollTick;
         }
 
         public void SetTracks(List<Track> tracks, string playingTrackId = null)
         {
+            CancelReorder();
             _tracks = tracks ?? new List<Track>();
             if (playingTrackId != null) _playingTrackId = playingTrackId;
+            _selected.RemoveWhere(i => i < 0 || i >= _tracks.Count);
             if (_selectedIndex >= _tracks.Count) _selectedIndex = _tracks.Count - 1;
+            if (_anchorIndex >= _tracks.Count) _anchorIndex = _tracks.Count - 1;
+            if (_selectedIndex >= 0 && _selected.Count == 0) _selected.Add(_selectedIndex);
             UpdateScrollBar();
             Invalidate();
         }
@@ -130,6 +280,86 @@ namespace BBMusicPlayer
             _playingTrackId = trackId;
             _isPlayingPaused = isPaused;
             Invalidate();
+        }
+
+        /// <summary>Moves all currently selected tracks contiguously to insertIndex (0..Count). Returns true if order changed.</summary>
+        public bool MoveSelectedTo(int insertIndex)
+        {
+            if (_tracks.Count <= 1 || _selected.Count == 0) return false;
+            var selIdx = GetSelectedIndices();
+            if (selIdx.Count == 0) return false;
+
+            insertIndex = Math.Max(0, Math.Min(_tracks.Count, insertIndex));
+            var selSet = new HashSet<int>(selIdx);
+            var moving = new List<Track>(selIdx.Count);
+            var remaining = new List<Track>(_tracks.Count - selIdx.Count);
+            int adjustedInsert = 0;
+
+            for (int i = 0; i < _tracks.Count; i++)
+            {
+                if (selSet.Contains(i))
+                {
+                    moving.Add(_tracks[i]);
+                }
+                else
+                {
+                    remaining.Add(_tracks[i]);
+                    if (i < insertIndex) adjustedInsert++;
+                }
+            }
+
+            if (adjustedInsert == selIdx[0] && selIdx[selIdx.Count - 1] - selIdx[0] + 1 == selIdx.Count)
+                return false; // Already in exact same contiguous spot
+
+            _tracks.Clear();
+            for (int i = 0; i < adjustedInsert; i++) _tracks.Add(remaining[i]);
+            _tracks.AddRange(moving);
+            for (int i = adjustedInsert; i < remaining.Count; i++) _tracks.Add(remaining[i]);
+
+            _selected.Clear();
+            for (int i = 0; i < moving.Count; i++) _selected.Add(adjustedInsert + i);
+            _selectedIndex = adjustedInsert;
+            _anchorIndex = adjustedInsert;
+            EnsureVisible(_selectedIndex);
+            Invalidate();
+
+            var ev = TracksReordered;
+            if (ev != null) ev();
+            return true;
+        }
+
+        /// <summary>Fisher-Yates shuffles only the selected tracks in-place (preserving unselected slots).</summary>
+        public bool ShuffleSelected(Random rng)
+        {
+            var indices = GetSelectedIndices();
+            if (indices.Count < 2) return false;
+            var items = new Track[indices.Count];
+            for (int i = 0; i < indices.Count; i++) items[i] = _tracks[indices[i]];
+            for (int i = items.Length - 1; i > 0; i--)
+            {
+                int j = rng.Next(i + 1);
+                var tmp = items[i]; items[i] = items[j]; items[j] = tmp;
+            }
+            for (int i = 0; i < indices.Count; i++) _tracks[indices[i]] = items[i];
+            Invalidate();
+            var ev = TracksReordered;
+            if (ev != null) ev();
+            return true;
+        }
+
+        /// <summary>Fisher-Yates shuffles the entire track list.</summary>
+        public bool ShuffleAll(Random rng)
+        {
+            if (_tracks.Count < 2) return false;
+            for (int i = _tracks.Count - 1; i > 0; i--)
+            {
+                int j = rng.Next(i + 1);
+                var tmp = _tracks[i]; _tracks[i] = _tracks[j]; _tracks[j] = tmp;
+            }
+            Invalidate();
+            var ev = TracksReordered;
+            if (ev != null) ev();
+            return true;
         }
 
         private int VisibleRowCount { get { return Math.Max(1, (ClientSize.Height - HeaderHeight) / RowHeight); } }
@@ -191,9 +421,110 @@ namespace BBMusicPlayer
             return idx >= 0 && idx < _tracks.Count ? idx : -1;
         }
 
+        private int InsertIndexAt(int y)
+        {
+            if (_tracks.Count == 0) return 0;
+            if (y <= HeaderHeight) return _scrollOffset;
+            double rel = (y - HeaderHeight) / (double)RowHeight;
+            int idx = _scrollOffset + (int)Math.Round(rel);
+            return Math.Max(0, Math.Min(_tracks.Count, idx));
+        }
+
+        private void SelectRange(int anchor, int target)
+        {
+            if (_tracks.Count == 0) return;
+            anchor = Math.Max(0, Math.Min(_tracks.Count - 1, anchor));
+            target = Math.Max(0, Math.Min(_tracks.Count - 1, target));
+            int a = Math.Min(anchor, target);
+            int b = Math.Max(anchor, target);
+            _selected.Clear();
+            for (int i = a; i <= b; i++) _selected.Add(i);
+            _selectedIndex = target;
+            _anchorIndex = anchor;
+            EnsureVisible(target);
+            Invalidate();
+            var h = SelectionChanged;
+            if (h != null) h(_selectedIndex);
+        }
+
+        private void BeginReorderDrag()
+        {
+            if (_selected.Count == 0 || !AllowReorder) return;
+            _reordering = true;
+            _pendingRowClick = false;
+            Capture = true;
+            Cursor = Cursors.SizeAll;
+
+            if (_ghost == null) _ghost = new DragGhostWindow();
+            var sel = GetSelectedTracks();
+            if (sel.Count == 1)
+            {
+                _ghost.SetContent(sel[0].DisplayTitle, ArtistAlbum(sel[0]));
+            }
+            else
+            {
+                _ghost.SetContent("Moving " + sel.Count + " tracks", sel[0].DisplayTitle);
+            }
+            var scr = Cursor.Position;
+            _ghost.Location = new Point(scr.X + Gfx.S(16), scr.Y + Gfx.S(12));
+            _ghost.Show();
+            _autoScrollTimer.Start();
+        }
+
+        private void CancelReorder()
+        {
+            _pendingRowClick = false;
+            if (!_reordering) return;
+            _reordering = false;
+            _dropInsertIndex = -1;
+            _autoScrollDir = 0;
+            _autoScrollTimer.Stop();
+            Capture = false;
+            Cursor = Cursors.Default;
+            if (_ghost != null) _ghost.Hide();
+            Invalidate();
+        }
+
+        private void OnAutoScrollTick(object sender, EventArgs e)
+        {
+            if (!_reordering || _autoScrollDir == 0 || MaxScrollOffset <= 0) return;
+            int next = Math.Max(0, Math.Min(MaxScrollOffset, _scrollOffset + _autoScrollDir));
+            if (next != _scrollOffset)
+            {
+                _scrollOffset = next;
+                var pt = PointToClient(Cursor.Position);
+                _dropInsertIndex = InsertIndexAt(pt.Y);
+                Invalidate();
+            }
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (_reordering)
+            {
+                _dropInsertIndex = InsertIndexAt(e.Y);
+                var scr = Cursor.Position;
+                if (_ghost != null) _ghost.Location = new Point(scr.X + Gfx.S(16), scr.Y + Gfx.S(12));
+
+                if (e.Y < HeaderHeight + RowHeight) _autoScrollDir = -1;
+                else if (e.Y > ClientSize.Height - RowHeight) _autoScrollDir = 1;
+                else _autoScrollDir = 0;
+
+                Invalidate();
+                return;
+            }
+            if (_pendingRowClick && AllowReorder && e.Button == MouseButtons.Left)
+            {
+                var drag = SystemInformation.DragSize;
+                if (Math.Abs(e.X - _dragStartPt.X) >= drag.Width / 2 || Math.Abs(e.Y - _dragStartPt.Y) >= drag.Height / 2)
+                {
+                    BeginReorderDrag();
+                    _dropInsertIndex = InsertIndexAt(e.Y);
+                    Invalidate();
+                    return;
+                }
+            }
             if (_resizeCol >= 0)
             {
                 var col = _cols[_resizeCol];
@@ -210,7 +541,7 @@ namespace BBMusicPlayer
                 return;
             }
 
-            int dh = e.Y < HeaderHeight ? HitDivider(e.X) : -1;
+            int dh = (_compactMode && e.Y < HeaderHeight) ? HitDivider(e.X) : -1;
             if (dh != _dividerHover) { _dividerHover = dh; Invalidate(new Rectangle(0, 0, ClientSize.Width, HeaderHeight)); }
             Cursor = dh >= 0 ? Cursors.VSplit : Cursors.Default;
 
@@ -228,6 +559,20 @@ namespace BBMusicPlayer
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (_reordering)
+            {
+                int insertAt = _dropInsertIndex;
+                CancelReorder();
+                if (insertAt >= 0) MoveSelectedTo(insertAt);
+                return;
+            }
+            if (_pendingRowClick)
+            {
+                int idx = _pendingRowIdx;
+                _pendingRowClick = false;
+                if (e.Button == MouseButtons.Left && (ModifierKeys & (Keys.Control | Keys.Shift)) == 0 && idx >= 0 && idx < _tracks.Count)
+                    SelectedIndex = idx;
+            }
             _draggingScroll = false;
             _resizeCol = -1;
         }
@@ -235,6 +580,7 @@ namespace BBMusicPlayer
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            if (_reordering) return;
             if (_hoveredIndex != -1 || _scrollHover || _dividerHover != -1)
             {
                 _hoveredIndex = -1; _scrollHover = false; _dividerHover = -1;
@@ -246,7 +592,8 @@ namespace BBMusicPlayer
         {
             base.OnMouseWheel(e);
             if (MaxScrollOffset <= 0) return;
-            int next = Math.Max(0, Math.Min(MaxScrollOffset, _scrollOffset + (e.Delta > 0 ? -3 : 3)));
+            int step = _compactMode ? 3 : 2;
+            int next = Math.Max(0, Math.Min(MaxScrollOffset, _scrollOffset + (e.Delta > 0 ? -step : step)));
             if (next != _scrollOffset) { _scrollOffset = next; Invalidate(); }
         }
 
@@ -256,13 +603,16 @@ namespace BBMusicPlayer
             Focus();
             if (e.Y < HeaderHeight)
             {
-                int d = HitDivider(e.X);
-                if (d >= 0 && e.Button == MouseButtons.Left)
+                if (_compactMode)
                 {
-                    _resizeCol = d;
-                    _resizeStartX = e.X;
-                    _resizeStartW = _cols[d].Width;
-                    return;
+                    int d = HitDivider(e.X);
+                    if (d >= 0 && e.Button == MouseButtons.Left)
+                    {
+                        _resizeCol = d;
+                        _resizeStartX = e.X;
+                        _resizeStartW = _cols[d].Width;
+                        return;
+                    }
                 }
                 if (e.Button == MouseButtons.Left) HandleHeaderClick(e.X);
                 return;
@@ -274,13 +624,60 @@ namespace BBMusicPlayer
             }
 
             int idx = RowAt(e.Y);
-            if (idx >= 0)
+            if (idx < 0) return;
+
+            bool ctrl = (ModifierKeys & Keys.Control) != 0;
+            bool shift = (ModifierKeys & Keys.Shift) != 0;
+
+            if (e.Button == MouseButtons.Right)
             {
-                SelectedIndex = idx;
-                if (e.Button == MouseButtons.Right)
+                // Preserve multi-selection when right-clicking on an already selected row (e.g. after Ctrl+A or Shift+Click).
+                if (!_selected.Contains(idx)) SelectedIndex = idx;
+                else _selectedIndex = idx;
+                var ctx = TrackContextMenuRequested;
+                if (ctx != null) ctx(idx, e.Location);
+                return;
+            }
+
+            if (e.Button == MouseButtons.Left)
+            {
+                if (shift)
                 {
-                    var ctx = TrackContextMenuRequested;
-                    if (ctx != null) ctx(idx, e.Location);
+                    int anchor = _anchorIndex >= 0 ? _anchorIndex : (_selectedIndex >= 0 ? _selectedIndex : idx);
+                    SelectRange(anchor, idx);
+                }
+                else if (ctrl)
+                {
+                    if (_selected.Contains(idx))
+                    {
+                        _selected.Remove(idx);
+                        if (_selectedIndex == idx)
+                            _selectedIndex = _selected.Count > 0 ? _selected.First() : -1;
+                    }
+                    else
+                    {
+                        _selected.Add(idx);
+                        _selectedIndex = idx;
+                    }
+                    _anchorIndex = idx;
+                    Invalidate();
+                    var h = SelectionChanged;
+                    if (h != null) h(_selectedIndex);
+                }
+                else if (_selected.Contains(idx))
+                {
+                    // Keep multi-selection intact in case the user starts dragging these items.
+                    _pendingRowClick = true;
+                    _pendingRowIdx = idx;
+                    _dragStartPt = e.Location;
+                    _selectedIndex = idx;
+                }
+                else
+                {
+                    SelectedIndex = idx;
+                    _pendingRowClick = true;
+                    _pendingRowIdx = idx;
+                    _dragStartPt = e.Location;
                 }
             }
         }
@@ -310,6 +707,7 @@ namespace BBMusicPlayer
                 case Keys.PageDown:
                 case Keys.Enter:
                 case Keys.Delete:
+                case Keys.Escape:
                     return true;
             }
             return base.IsInputKey(keyData);
@@ -318,18 +716,46 @@ namespace BBMusicPlayer
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape && _reordering)
+            {
+                CancelReorder();
+                e.Handled = true;
+                return;
+            }
             if (_tracks.Count == 0) return;
 
+            if (e.Control && e.KeyCode == Keys.A)
+            {
+                SelectAll();
+                e.Handled = true;
+                return;
+            }
+
             int visibleRows = VisibleRowCount;
-            if (e.KeyCode == Keys.Down) { SelectedIndex = _selectedIndex < 0 ? 0 : Math.Min(_tracks.Count - 1, _selectedIndex + 1); e.Handled = true; }
-            else if (e.KeyCode == Keys.Up) { SelectedIndex = _selectedIndex <= 0 ? 0 : _selectedIndex - 1; e.Handled = true; }
-            else if (e.KeyCode == Keys.PageDown) { SelectedIndex = Math.Min(_tracks.Count - 1, Math.Max(0, _selectedIndex) + visibleRows); e.Handled = true; }
-            else if (e.KeyCode == Keys.PageUp) { SelectedIndex = Math.Max(0, _selectedIndex - visibleRows); e.Handled = true; }
-            else if (e.KeyCode == Keys.Home) { SelectedIndex = 0; e.Handled = true; }
-            else if (e.KeyCode == Keys.End) { SelectedIndex = _tracks.Count - 1; e.Handled = true; }
+            int next = _selectedIndex;
+            bool moveKey = false;
+            if (e.KeyCode == Keys.Down) { next = _selectedIndex < 0 ? 0 : Math.Min(_tracks.Count - 1, _selectedIndex + 1); moveKey = true; }
+            else if (e.KeyCode == Keys.Up) { next = _selectedIndex <= 0 ? 0 : _selectedIndex - 1; moveKey = true; }
+            else if (e.KeyCode == Keys.PageDown) { next = Math.Min(_tracks.Count - 1, Math.Max(0, _selectedIndex) + visibleRows); moveKey = true; }
+            else if (e.KeyCode == Keys.PageUp) { next = Math.Max(0, _selectedIndex - visibleRows); moveKey = true; }
+            else if (e.KeyCode == Keys.Home) { next = 0; moveKey = true; }
+            else if (e.KeyCode == Keys.End) { next = _tracks.Count - 1; moveKey = true; }
+
+            if (moveKey)
+            {
+                if (e.Shift)
+                {
+                    int anchor = _anchorIndex >= 0 ? _anchorIndex : Math.Max(0, _selectedIndex);
+                    SelectRange(anchor, next);
+                }
+                else
+                {
+                    SelectedIndex = next;
+                }
+                e.Handled = true;
+            }
             else if (e.KeyCode == Keys.Enter && _selectedIndex >= 0) { var act = TrackActivated; if (act != null) act(_selectedIndex); e.Handled = true; }
-            else if (e.KeyCode == Keys.Delete && _selectedIndex >= 0) { var rem = RemoveRequested; if (rem != null) rem(_selectedIndex); e.Handled = true; }
-            if (e.Handled) Invalidate();
+            else if (e.KeyCode == Keys.Delete && _selected.Count > 0) { var rem = RemoveRequested; if (rem != null) rem(_selectedIndex); e.Handled = true; }
         }
 
         protected override void OnDragEnter(DragEventArgs drgevent)
@@ -355,9 +781,27 @@ namespace BBMusicPlayer
 
         private void HandleHeaderClick(int x)
         {
-            int col = HitColumn(x);
-            if (col < 0) return;
-            int key = _cols[col].SortKey;
+            int key = -1;
+            if (_compactMode)
+            {
+                int col = HitColumn(x);
+                if (col < 0) return;
+                key = _cols[col].SortKey;
+            }
+            else
+            {
+                int contentW = Math.Max(Gfx.S(260), ClientSize.Width - ScrollBarWidth);
+                int idxW = Gfx.S(46), rgW = Gfx.S(84), durW = Gfx.S(70), inset = Gfx.S(10);
+                int flexW = Math.Max(Gfx.S(180), contentW - inset * 2 - idxW - rgW - durW);
+                int titleX = inset + idxW;
+                int albumX = titleX + (int)(flexW * 0.56);
+                int rgX = titleX + flexW;
+                int durX = rgX + rgW;
+                if (x >= titleX && x < albumX) key = SortTitle;
+                else if (x >= albumX && x < rgX) key = SortArtist;
+                else if (x >= rgX && x < durX) key = SortGain;
+                else if (x >= durX) key = SortDuration;
+            }
             if (key < 0 || _tracks.Count <= 1) return;
             if (_sortKey == key) _sortAsc = !_sortAsc;
             else { _sortKey = key; _sortAsc = true; }
@@ -380,6 +824,8 @@ namespace BBMusicPlayer
                 }
             });
             Invalidate();
+            var ev = TracksReordered;
+            if (ev != null) ev();
         }
 
         private static float GainOf(Track t)
@@ -398,17 +844,24 @@ namespace BBMusicPlayer
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            if (_compactMode) PaintCompact(e.Graphics);
+            else PaintModern(e.Graphics);
+        }
+
+        private void PaintCompact(Graphics g)
+        {
             int w = ClientSize.Width;
             int h = ClientSize.Height;
+            int hh = HeaderHeight;
+            int rh = RowHeight;
             bool scrollable = MaxScrollOffset > 0;
             int contentW = w - (scrollable ? ScrollBarWidth : 0);
 
             g.FillRectangle(_windowBg, 0, 0, w, h);
 
             // Header
-            g.FillRectangle(_headerBg, 0, 0, w, HeaderHeight);
-            g.DrawLine(_borderPen, 0, HeaderHeight - 1, w, HeaderHeight - 1);
+            g.FillRectangle(_headerBg, 0, 0, w, hh);
+            g.DrawLine(_borderPen, 0, hh - 1, w, hh - 1);
             int hx = 0;
             for (int i = 0; i < _cols.Length; i++)
             {
@@ -416,25 +869,25 @@ namespace BBMusicPlayer
                 if (col.Header.Length > 0)
                 {
                     bool sorted = col.SortKey >= 0 && col.SortKey == _sortKey;
-                    var r = new Rectangle(hx + CellPad, 0, Math.Max(0, col.Width - CellPad * 2), HeaderHeight - 1);
+                    var r = new Rectangle(hx + CellPad, 0, Math.Max(0, col.Width - CellPad * 2), hh - 1);
                     var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
                                 (col.Right ? TextFormatFlags.Right : TextFormatFlags.Left);
                     TextRenderer.DrawText(g, col.Header, _headerFont, r, sorted ? UiPalette.TextHeading : UiPalette.TextSecondary, flags);
-                    if (sorted) PaintSortArrow(g, hx + col.Width - Gfx.S(9), HeaderHeight / 2, col.Right ? hx + Gfx.S(9) : -1);
+                    if (sorted) PaintSortArrow(g, hx + col.Width - Gfx.S(9), hh / 2, col.Right ? hx + Gfx.S(9) : -1);
                 }
                 hx += col.Width;
                 using (var p = new Pen(i == _dividerHover || i == _resizeCol ? UiPalette.Accent : UiPalette.Border))
-                    g.DrawLine(p, hx - 1, Gfx.S(4), hx - 1, HeaderHeight - Gfx.S(5));
+                    g.DrawLine(p, hx - 1, Gfx.S(4), hx - 1, hh - Gfx.S(5));
             }
 
             if (_tracks.Count == 0)
             {
-                PaintEmptyState(g, new Rectangle(0, HeaderHeight, w, Math.Max(40, h - HeaderHeight)));
+                PaintEmptyState(g, new Rectangle(0, hh, w, Math.Max(40, h - hh)));
                 return;
             }
 
             var oldClip = g.Clip;
-            g.SetClip(new Rectangle(0, HeaderHeight, contentW, Math.Max(0, h - HeaderHeight)));
+            g.SetClip(new Rectangle(0, hh, contentW, Math.Max(0, h - hh)));
 
             int firstRow = _scrollOffset;
             int lastRow = Math.Min(_tracks.Count - 1, firstRow + VisibleRowCount + 1);
@@ -443,20 +896,21 @@ namespace BBMusicPlayer
 
             for (int i = firstRow; i <= lastRow; i++)
             {
-                int y = HeaderHeight + (i - firstRow) * RowHeight;
+                int y = hh + (i - firstRow) * rh;
                 var tr = _tracks[i];
-                bool isSelected = (i == _selectedIndex);
+                bool isSelected = _selected.Contains(i);
+                bool isFocus = (i == _selectedIndex);
                 bool isHovered = (i == _hoveredIndex);
                 bool isPlaying = !string.IsNullOrEmpty(_playingTrackId) && string.Equals(tr.Id, _playingTrackId, StringComparison.Ordinal);
 
                 if (isSelected)
                 {
-                    g.FillRectangle(_selectedBg, 0, y, contentW, RowHeight);
-                    g.DrawRectangle(_focusPen, 0, y, Math.Max(1, tableW - 1), RowHeight - 1);
+                    g.FillRectangle(_selectedBg, 0, y, contentW, rh);
+                    if (isFocus) g.DrawRectangle(_focusPen, 0, y, Math.Max(1, tableW - 1), rh - 1);
                 }
                 else if (isHovered)
                 {
-                    g.FillRectangle(_hoverBg, 0, y, contentW, RowHeight);
+                    g.FillRectangle(_hoverBg, 0, y, contentW, rh);
                 }
 
                 Color main = isPlaying ? UiPalette.AccentBright : (isSelected ? UiPalette.TextHeading : UiPalette.TextPrimary);
@@ -467,12 +921,12 @@ namespace BBMusicPlayer
                 for (int c = 0; c < _cols.Length; c++)
                 {
                     var col = _cols[c];
-                    var cell = new Rectangle(x + CellPad, y, Math.Max(0, col.Width - CellPad * 2), RowHeight);
+                    var cell = new Rectangle(x + CellPad, y, Math.Max(0, col.Width - CellPad * 2), rh);
                     var flags = cellFlags | (col.Right ? TextFormatFlags.Right : TextFormatFlags.Left);
                     switch (c)
                     {
                         case ColPlaying:
-                            if (isPlaying) PaintPlayingMarker(g, x + col.Width / 2, y + RowHeight / 2);
+                            if (isPlaying) PaintPlayingMarker(g, x + col.Width / 2, y + rh / 2);
                             break;
                         case ColTitle:
                             TextRenderer.DrawText(g, tr.DisplayTitle, font, cell, main, flags);
@@ -496,23 +950,150 @@ namespace BBMusicPlayer
                 }
             }
 
+            PaintDropLine(g, hh, rh, contentW);
             g.Clip = oldClip;
 
-            if (scrollable)
+            if (scrollable) PaintScrollBar(g, w, h, hh);
+        }
+
+        private void PaintModern(Graphics g)
+        {
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            int hh = HeaderHeight;
+            int rh = RowHeight;
+            bool scrollable = MaxScrollOffset > 0;
+            int contentW = w - (scrollable ? ScrollBarWidth : 0);
+            int inset = Gfx.S(10);
+            int idxW = Gfx.S(46), rgW = Gfx.S(84), durW = Gfx.S(70);
+            int flexW = Math.Max(Gfx.S(180), contentW - inset * 2 - idxW - rgW - durW);
+            int titleX = inset + idxW;
+            int titleW = (int)(flexW * 0.56);
+            int albumX = titleX + titleW;
+            int albumW = flexW - titleW;
+            int rgX = albumX + albumW;
+            int durX = rgX + rgW;
+
+            g.FillRectangle(_windowBg, 0, 0, w, h);
+
+            TextRenderer.DrawText(g, "#", _headerFont, new Rectangle(inset, 0, idxW, hh), UiPalette.TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "TITLE", _headerFont, new Rectangle(titleX + 4, 0, titleW - 8, hh), UiPalette.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "ALBUM", _headerFont, new Rectangle(albumX + 4, 0, albumW - 8, hh), UiPalette.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "GAIN", _headerFont, new Rectangle(rgX, 0, rgW - 8, hh), UiPalette.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "TIME", _headerFont, new Rectangle(durX, 0, durW - 10, hh), UiPalette.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            g.DrawLine(_borderPen, inset, hh - 1, contentW - inset, hh - 1);
+
+            if (_tracks.Count == 0)
             {
-                int trackX = w - ScrollBarWidth;
-                g.FillRectangle(_scrollTrackBrush, trackX, HeaderHeight, ScrollBarWidth, h - HeaderHeight);
-                int trackTop = HeaderHeight + Gfx.S(2);
-                int trackH = Math.Max(20, h - HeaderHeight - Gfx.S(4));
-                int thumbH = Math.Max(Gfx.S(28), (int)(trackH * (VisibleRowCount / (double)_tracks.Count)));
-                int thumbY = trackTop + (int)((trackH - thumbH) * (_scrollOffset / (double)MaxScrollOffset));
-                int tw = (_scrollHover || _draggingScroll) ? Gfx.S(8) : Gfx.S(6);
-                var prev = g.SmoothingMode;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                Gfx.FillRound(g, (_scrollHover || _draggingScroll) ? _scrollHotBrush : _scrollBrush,
-                    new RectangleF(trackX + (ScrollBarWidth - tw) / 2f, thumbY, tw, thumbH), tw / 2f);
-                g.SmoothingMode = prev;
+                PaintEmptyState(g, new Rectangle(0, hh, w, Math.Max(40, h - hh)));
+                return;
             }
+
+            var oldClip = g.Clip;
+            g.SetClip(new Rectangle(0, hh, contentW, Math.Max(0, h - hh)));
+
+            int firstRow = _scrollOffset;
+            int lastRow = Math.Min(_tracks.Count - 1, firstRow + VisibleRowCount + 1);
+            float radius = Gfx.S(8);
+
+            for (int i = firstRow; i <= lastRow; i++)
+            {
+                int y = hh + (i - firstRow) * rh;
+                var tr = _tracks[i];
+                bool isSelected = _selected.Contains(i);
+                bool isHovered = (i == _hoveredIndex);
+                bool isPlaying = !string.IsNullOrEmpty(_playingTrackId) && string.Equals(tr.Id, _playingTrackId, StringComparison.Ordinal);
+
+                var rowRect = new RectangleF(inset, y + Gfx.S(2), contentW - inset * 2, rh - Gfx.S(4));
+                if (isSelected || isHovered)
+                {
+                    var prev = g.SmoothingMode;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    Gfx.FillRound(g, isSelected ? _selectedBg : _hoverBg, rowRect, radius);
+                    if (isSelected)
+                        Gfx.FillRound(g, _accentBrush, new RectangleF(rowRect.X, rowRect.Y + Gfx.S(10), Gfx.S(3), rowRect.Height - Gfx.S(20)), Gfx.S(1.5f));
+                    g.SmoothingMode = prev;
+                }
+
+                int cy = y + rh / 2;
+                if (isPlaying)
+                    PaintPlayingMarker(g, inset + idxW / 2, cy);
+                else
+                    TextRenderer.DrawText(g, (i + 1).ToString(), _subFont, new Rectangle(inset, y, idxW, rh), UiPalette.TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                int lineH = Gfx.S(18);
+                int tx = titleX + Gfx.S(4);
+                int tw = Math.Max(20, titleW - Gfx.S(12));
+                TextRenderer.DrawText(g, tr.DisplayTitle, isPlaying ? _modernTitleBold : _modernTitleFont,
+                    new Rectangle(tx, cy - lineH, tw, lineH), isPlaying ? UiPalette.AccentBright : UiPalette.TextHeading,
+                    TextFormatFlags.Left | TextFormatFlags.Bottom | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                string artist = string.IsNullOrWhiteSpace(tr.Artist) ? "Unknown artist" : tr.Artist.Trim();
+                TextRenderer.DrawText(g, artist, _subFont, new Rectangle(tx, cy + Gfx.S(1), tw, lineH),
+                    isSelected ? UiPalette.TextSecondary : UiPalette.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+                string album = string.IsNullOrWhiteSpace(tr.Album) ? "\u2014" : tr.Album.Trim();
+                TextRenderer.DrawText(g, album, _subFont, new Rectangle(albumX + Gfx.S(4), y, albumW - Gfx.S(12), rh),
+                    isSelected ? UiPalette.TextPrimary : UiPalette.TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+                if (tr.ReplayGain != null && tr.ReplayGain.HasAnyGain)
+                {
+                    float gv = tr.ReplayGain.TrackGainDb ?? tr.ReplayGain.AlbumGainDb ?? 0f;
+                    string gt = string.Format("{0:+0.0;-0.0;+0.0} dB", gv);
+                    int cw = TextRenderer.MeasureText(g, gt, _subFont, Size.Empty, TextFormatFlags.NoPadding).Width + Gfx.S(14);
+                    int ch = Gfx.S(20);
+                    var chip = new RectangleF(rgX + rgW - Gfx.S(8) - cw, y + (rh - ch) / 2f, cw, ch);
+                    var prev = g.SmoothingMode;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var b = new SolidBrush(Color.FromArgb(38, UiPalette.Accent))) Gfx.FillRound(g, b, chip, ch / 2f);
+                    g.SmoothingMode = prev;
+                    TextRenderer.DrawText(g, gt, _subFont, Rectangle.Round(chip), UiPalette.AccentBright,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                }
+                else
+                {
+                    TextRenderer.DrawText(g, "\u2014", _subFont, new Rectangle(rgX, y, rgW - Gfx.S(8), rh), Color.FromArgb(72, 74, 94),
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                }
+
+                TextRenderer.DrawText(g, AppStore.FormatDuration(tr.DurationMs), _subFont, new Rectangle(durX, y, durW - Gfx.S(10), rh),
+                    UiPalette.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+
+            PaintDropLine(g, hh, rh, contentW);
+            g.Clip = oldClip;
+
+            if (scrollable) PaintScrollBar(g, w, h, hh);
+        }
+
+        private void PaintDropLine(Graphics g, int hh, int rh, int contentW)
+        {
+            if (!_reordering || _dropInsertIndex < 0) return;
+            int y = hh + (_dropInsertIndex - _scrollOffset) * rh;
+            if (y < hh - 2 || y > ClientSize.Height + 2) return;
+            var prev = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var pen = new Pen(UiPalette.AccentBright, 2f))
+                g.DrawLine(pen, Gfx.S(8), y, contentW - Gfx.S(8), y);
+            g.FillEllipse(_playGlyphBrush, Gfx.S(4), y - Gfx.S(4), Gfx.S(8), Gfx.S(8));
+            g.SmoothingMode = prev;
+        }
+
+        private void PaintScrollBar(Graphics g, int w, int h, int hh)
+        {
+            int trackX = w - ScrollBarWidth;
+            g.FillRectangle(_scrollTrackBrush, trackX, hh, ScrollBarWidth, h - hh);
+            int trackTop = hh + Gfx.S(2);
+            int trackH = Math.Max(20, h - hh - Gfx.S(4));
+            int thumbH = Math.Max(Gfx.S(28), (int)(trackH * (VisibleRowCount / (double)_tracks.Count)));
+            int thumbY = trackTop + (int)((trackH - thumbH) * (_scrollOffset / (double)MaxScrollOffset));
+            int tw = (_scrollHover || _draggingScroll) ? Gfx.S(8) : Gfx.S(6);
+            var prev = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Gfx.FillRound(g, (_scrollHover || _draggingScroll) ? _scrollHotBrush : _scrollBrush,
+                new RectangleF(trackX + (ScrollBarWidth - tw) / 2f, thumbY, tw, thumbH), tw / 2f);
+            g.SmoothingMode = prev;
         }
 
         private void PaintSortArrow(Graphics g, int rightX, int cy, int leftX)
@@ -562,15 +1143,22 @@ namespace BBMusicPlayer
         {
             if (disposing)
             {
+                CancelReorder();
+                _autoScrollTimer.Dispose();
+                if (_ghost != null) { _ghost.Dispose(); _ghost = null; }
                 _headerFont.Dispose();
                 _rowFont.Dispose();
                 _rowBoldFont.Dispose();
+                _modernTitleFont.Dispose();
+                _modernTitleBold.Dispose();
+                _subFont.Dispose();
                 _windowBg.Dispose();
                 _headerBg.Dispose();
                 _borderPen.Dispose();
                 _hoverBg.Dispose();
                 _selectedBg.Dispose();
                 _focusPen.Dispose();
+                _accentBrush.Dispose();
                 _playGlyphBrush.Dispose();
                 _scrollTrackBrush.Dispose();
                 _scrollBrush.Dispose();

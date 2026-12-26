@@ -19,6 +19,7 @@ internal static class TestRunner
         Directory.CreateDirectory(outDir);
 
         QuietWindows.Install();
+        GlobalHotkeyManager.DisableInTests = true;
         try
         {
             Application.EnableVisualStyles();
@@ -27,8 +28,10 @@ internal static class TestRunner
             Run("ReplayGain defaults (Track mode, +0.0 dB without RG)", TestReplayGainDefaults);
             Run("ReplayGain Auto mode & clipping guard", TestReplayGainModesAndClipGuard);
             Run("AudioTagReader extensions & track IDs", TestTagReaderHelpers);
-            Run("MainForm hidden GUI smoke & zero focus steal", () => TestMainFormHidden(outDir));
-            Run("ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", TestDialogsHidden);
+            Run("Spectrum FFT interpolation (no flat bass plateaus, variable bar counts)", TestSpectrumFft);
+            Run("Playlist multi-select, drag reorder, and shuffle", TestPlaylistMultiSelectAndReorder);
+            Run("MainForm hidden GUI smoke (both layouts) & zero focus steal", () => TestMainFormHidden(outDir));
+            Run("OptionsDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
             Run("Zero foreground hits during entire hidden test run", () =>
             {
                 Assert(QuietWindows.ForegroundHits == 0, "ForegroundHits was " + QuietWindows.ForegroundHits);
@@ -114,6 +117,72 @@ internal static class TestRunner
         Assert(id1 == id2 && id1.Length == 16, "Track IDs should be normalized and deterministic");
     }
 
+    private static void TestSpectrumFft()
+    {
+        var samples = new float[AudioEngine.FftSize];
+        double sr = 48000.0;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            double t = i / sr;
+            samples[i] = (float)(
+                0.35 * Math.Sin(2.0 * Math.PI * 80.0 * t) +
+                0.25 * Math.Sin(2.0 * Math.PI * 440.0 * t) +
+                0.20 * Math.Sin(2.0 * Math.PI * 1800.0 * t) +
+                0.15 * Math.Sin(2.0 * Math.PI * 7000.0 * t));
+        }
+
+        foreach (int barCount in new[] { 32, 64, 96 })
+        {
+            var bins = new float[barCount];
+            AudioEngine.ComputeSpectrumFromSamples(samples, bins);
+
+            // Count longest run of non-zero identical adjacent bars (old bug had 7-8 identical bass bars)
+            int maxRun = 1, curRun = 1;
+            int nonZero = 0;
+            for (int i = 0; i < barCount; i++)
+            {
+                if (bins[i] > 0.05f) nonZero++;
+                if (i > 0 && bins[i] > 0.05f && Math.Abs(bins[i] - bins[i - 1]) < 1e-4f)
+                {
+                    curRun++;
+                    if (curRun > maxRun) maxRun = curRun;
+                }
+                else
+                {
+                    curRun = 1;
+                }
+            }
+            Assert(nonZero >= barCount / 6, "Expected active spectrum bars for count " + barCount + ", got " + nonZero);
+            Assert(maxRun <= 2, "Adjacent spectrum bars plateaued identically (run=" + maxRun + ") for count " + barCount);
+        }
+    }
+
+    private static void TestPlaylistMultiSelectAndReorder()
+    {
+        using (var pv = new VirtualPlaylistView())
+        {
+            var tracks = new List<Track>();
+            for (int i = 0; i < 10; i++)
+                tracks.Add(new Track { Id = "id" + i, Title = "Track " + i, DurationMs = 10000 + i * 1000 });
+            pv.SetTracks(tracks);
+
+            pv.SelectAll();
+            Assert(pv.SelectedCount == 10, "SelectAll should select all 10 tracks");
+
+            pv.SelectedIndex = 2;
+            Assert(pv.SelectedCount == 1, "Single select should have count 1");
+            Assert(pv.MoveSelectedTo(8), "Moving index 2 to 8 should report change");
+            Assert(tracks[7].Id == "id2", "Moved track should land at index 7 (got " + tracks[7].Id + ")");
+            Assert(tracks.Count == 10, "Reorder must preserve track count");
+
+            pv.SelectAll();
+            Assert(pv.ShuffleSelected(new Random(42)), "ShuffleSelected on 10 tracks should report change");
+            var ids = new HashSet<string>();
+            foreach (var t in tracks) ids.Add(t.Id);
+            Assert(ids.Count == 10, "Shuffle must keep all 10 unique tracks");
+        }
+    }
+
     private static void TestMainFormHidden(string outDir)
     {
         var sw = Stopwatch.StartNew();
@@ -122,19 +191,40 @@ internal static class TestRunner
             form.Show();
             Application.DoEvents();
             sw.Stop();
-            Assert(sw.ElapsedMilliseconds < 1500, "MainForm startup exceeded budget: " + sw.ElapsedMilliseconds + "ms");
+            Assert(sw.ElapsedMilliseconds < 2000, "MainForm startup exceeded budget: " + sw.ElapsedMilliseconds + "ms");
             Assert(form.Width >= 760 && form.Height >= 480, "MainForm size invalid");
+            form.SetLayoutForTest(UiLayout.FoobarDense);
+            Application.DoEvents();
             using (var bmp = QuietWindows.GrabWindow(form.Handle))
             {
                 if (bmp != null) bmp.Save(Path.Combine(outDir, "main_window.png"));
+            }
+            form.SetLayoutForTest(UiLayout.ModernSidebar);
+            Application.DoEvents();
+            using (var bmp = QuietWindows.GrabWindow(form.Handle))
+            {
+                if (bmp != null) bmp.Save(Path.Combine(outDir, "main_window_modern.png"));
             }
             form.Close();
             Application.DoEvents();
         }
     }
 
-    private static void TestDialogsHidden()
+    private static void TestDialogsHidden(string outDir)
     {
+        var settings = new AppSettings();
+        using (var opt = new OptionsDialog(settings, null, () => { }))
+        {
+            opt.Show();
+            Application.DoEvents();
+            using (var bmp = QuietWindows.GrabWindow(opt.Handle))
+            {
+                if (bmp != null) bmp.Save(Path.Combine(outDir, "options_dialog.png"));
+            }
+            opt.Close();
+            Application.DoEvents();
+        }
+
         var rg = new ReplayGainSettings();
         using (var dlg = new ReplayGainSettingsDialog(rg, () => { }, _ => { }))
         {

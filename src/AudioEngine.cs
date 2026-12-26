@@ -20,7 +20,7 @@ namespace BBMusicPlayer
         private const int BlockAlign = Channels * (BitsPerSample / 8);
         private const int BufferCount = 6;
         private const int BufferBytes = 16384; // ~85 ms per buffer, ~512 ms ring, zero dropouts
-        private const int FftSize = 1024;
+        public const int FftSize = 4096;
 
         private readonly object _sync = new object();
         private readonly IntPtr _jobHandle;
@@ -28,6 +28,7 @@ namespace BBMusicPlayer
         private int _fftRingPos;
         private readonly double[] _fftReal = new double[FftSize];
         private readonly double[] _fftImag = new double[FftSize];
+        private readonly double[] _fftMag = new double[FftSize / 2];
         private readonly double[] _hannWindow = new double[FftSize];
 
         private Thread _workerThread;
@@ -151,6 +152,8 @@ namespace BBMusicPlayer
 
         /// <summary>
         /// Computes normalized dB spectrum magnitudes [0..1] (representing -60 dB to 0 dB) into targetBins.
+        /// Uses a 4096-point Hann-windowed FFT with log-frequency linear interpolation at low frequencies
+        /// so adjacent bars move independently instead of repeating identical integer bins.
         /// Zero allocations per call.
         /// </summary>
         public void ComputeSpectrum(float[] targetBins)
@@ -158,7 +161,7 @@ namespace BBMusicPlayer
             if (targetBins == null || targetBins.Length == 0) return;
             if (!_isPlaying || _isPaused)
             {
-                for (int i = 0; i < targetBins.Length; i++) targetBins[i] = 0f;
+                Array.Clear(targetBins, 0, targetBins.Length);
                 return;
             }
 
@@ -170,32 +173,85 @@ namespace BBMusicPlayer
                 _fftImag[i] = 0.0;
             }
 
-            FftInPlace(_fftReal, _fftImag);
+            ComputeSpectrumFromWindowedBuffer(_fftReal, _fftImag, _fftMag, targetBins);
+        }
+
+        /// <summary>
+        /// Pure FFT-to-bars mapper exposed for unit testing. Expects samples length == FftSize.
+        /// </summary>
+        public static void ComputeSpectrumFromSamples(float[] samples, float[] targetBins)
+        {
+            if (samples == null || targetBins == null || targetBins.Length == 0) return;
+            var re = new double[FftSize];
+            var im = new double[FftSize];
+            var mag = new double[FftSize / 2];
+            int count = Math.Min(samples.Length, FftSize);
+            for (int i = 0; i < count; i++)
+            {
+                double w = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (FftSize - 1)));
+                re[i] = samples[i] * w;
+            }
+            ComputeSpectrumFromWindowedBuffer(re, im, mag, targetBins);
+        }
+
+        private static void ComputeSpectrumFromWindowedBuffer(double[] re, double[] im, double[] mag, float[] targetBins)
+        {
+            FftInPlace(re, im);
 
             int half = FftSize / 2;
+            const double normScale = 1.0 / (FftSize * 0.25);
+            for (int k = 0; k < half; k++)
+            {
+                double r = re[k];
+                double m = im[k];
+                mag[k] = Math.Sqrt(r * r + m * m) * normScale;
+            }
+
             int bins = targetBins.Length;
-            // Log-spaced frequency mapping from ~35 Hz to ~18 kHz
-            double minBin = 1.0;
-            double maxBin = half - 1;
+            // Log-spaced frequency mapping from ~30 Hz to ~18 kHz at 48 kHz sample rate (11.72 Hz/bin)
+            double minBin = 30.0 * FftSize / SampleRate;
+            double maxBin = Math.Min(half - 2.0, 18000.0 * FftSize / SampleRate);
             double logRatio = Math.Log(maxBin / minBin);
 
             for (int b = 0; b < bins; b++)
             {
-                int start = (int)Math.Floor(minBin * Math.Exp(logRatio * b / bins));
-                int end = (int)Math.Ceiling(minBin * Math.Exp(logRatio * (b + 1) / bins));
-                if (end <= start) end = start + 1;
-                if (end > half) end = half;
+                double f0 = minBin * Math.Exp(logRatio * b / bins);
+                double f1 = minBin * Math.Exp(logRatio * (b + 1) / bins);
+                double span = f1 - f0;
 
-                double maxMag = 0.0;
-                for (int k = start; k < end; k++)
+                double value;
+                if (span < 1.5)
                 {
-                    double re = _fftReal[k];
-                    double im = _fftImag[k];
-                    double mag = Math.Sqrt(re * re + im * im) / (FftSize * 0.25);
-                    if (mag > maxMag) maxMag = mag;
+                    // Interpolate smoothly between adjacent FFT bins so low-frequency bars never step identically.
+                    double center = (f0 + f1) * 0.5;
+                    int k0 = (int)Math.Floor(center);
+                    if (k0 < 1) k0 = 1;
+                    if (k0 >= half - 1) k0 = half - 2;
+                    double frac = center - k0;
+                    if (frac < 0.0) frac = 0.0;
+                    if (frac > 1.0) frac = 1.0;
+                    value = mag[k0] * (1.0 - frac) + mag[k0 + 1] * frac;
+                }
+                else
+                {
+                    int start = Math.Max(1, (int)Math.Floor(f0));
+                    int end = Math.Min(half - 1, (int)Math.Ceiling(f1));
+                    double maxMag = 0.0;
+                    double sumSq = 0.0;
+                    int n = 0;
+                    for (int k = start; k <= end; k++)
+                    {
+                        double mk = mag[k];
+                        if (mk > maxMag) maxMag = mk;
+                        sumSq += mk * mk;
+                        n++;
+                    }
+                    double rms = n > 0 ? Math.Sqrt(sumSq / n) : 0.0;
+                    // Blend peak and RMS for punchy transients without wide flat shelves
+                    value = maxMag * 0.65 + rms * 0.35;
                 }
 
-                double db = maxMag > 1e-6 ? 20.0 * Math.Log10(maxMag) : -60.0;
+                double db = value > 1e-6 ? 20.0 * Math.Log10(value) : -60.0;
                 float norm = (float)((db + 60.0) / 60.0);
                 if (norm < 0f) norm = 0f;
                 if (norm > 1f) norm = 1f;

@@ -68,7 +68,7 @@ namespace BBMusicPlayer
             }
             else if (_hover || _down)
             {
-                bg = _down ? UiPalette.BgSelected : UiPalette.BgHover;
+                bg = _down ? Color.FromArgb(38, 255, 255, 255) : Color.FromArgb(22, 255, 255, 255);
                 fg = UiPalette.TextHeading;
             }
             g.Clear(bg);
@@ -324,12 +324,12 @@ namespace BBMusicPlayer
             var circle = new RectangleF((ClientSize.Width - d) / 2f, (ClientSize.Height - d) / 2f, d, d);
             if (Interactive && (_hover || _down))
             {
-                using (var b = new SolidBrush(_down ? UiPalette.BgSelected : UiPalette.BgHover))
+                using (var b = new SolidBrush(_down ? Color.FromArgb(42, UiPalette.AccentBright) : Color.FromArgb(24, 255, 255, 255)))
                     g.FillEllipse(b, circle);
             }
 
             Color c = _active ? UiPalette.AccentBright
-                : (Interactive && _hover ? UiPalette.TextHeading : UiPalette.TextSecondary);
+                : (Interactive && _hover ? UiPalette.TextPrimary : UiPalette.TextSecondary);
             float gs = d * GlyphScale;
             float yShift = _active ? -Gfx.S(2) : 0;
             GlyphPainter.Draw(g, _glyph, new RectangleF(circle.X + (d - gs) / 2f, circle.Y + (d - gs) / 2f + yShift, gs, gs), c);
@@ -494,6 +494,499 @@ namespace BBMusicPlayer
             int gs = Gfx.S(14);
             GlyphPainter.Draw(g, Glyph.Search, new RectangleF(Gfx.S(13), (ClientSize.Height - gs) / 2f, gs, gs),
                 Box.Focused ? UiPalette.AccentBright : UiPalette.TextMuted);
+        }
+    }
+
+    /// <summary>
+    /// Crisp dark ToolStrip/ContextMenuStrip renderer with readable light text, proper auto-sizing,
+    /// and subtle hover highlights (no harsh system white/blue flashes).
+    /// </summary>
+    public sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkMenuRenderer() : base(new DarkMenuColors())
+        {
+            RoundedEdges = false;
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            if (e.ToolStrip is MenuStrip)
+            {
+                using (var b = new SolidBrush(UiPalette.BgHeader))
+                    e.Graphics.FillRectangle(b, e.AffectedBounds);
+                return;
+            }
+            using (var b = new SolidBrush(UiPalette.BgSurface))
+                e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            if (e.ToolStrip is MenuStrip) return;
+            using (var p = new Pen(UiPalette.Border))
+                e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+        }
+
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
+        {
+            using (var b = new SolidBrush(UiPalette.BgSurface))
+                e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            bool topLevel = e.ToolStrip is MenuStrip;
+            var rect = new Rectangle(topLevel ? 1 : 3, 1, Math.Max(1, e.Item.Width - (topLevel ? 2 : 6)), Math.Max(1, e.Item.Height - 2));
+            if (e.Item.Pressed && topLevel)
+            {
+                using (var b = new SolidBrush(UiPalette.BgSurfaceAlt))
+                    e.Graphics.FillRectangle(b, rect);
+                return;
+            }
+            if (e.Item.Selected && e.Item.Enabled)
+            {
+                Color fill = topLevel ? Color.FromArgb(24, 255, 255, 255) : UiPalette.BgHover;
+                using (var b = new SolidBrush(fill))
+                    e.Graphics.FillRectangle(b, rect);
+            }
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            if (!e.Item.Enabled) e.TextColor = UiPalette.TextMuted;
+            else if (e.Item.Selected || e.Item.Pressed) e.TextColor = UiPalette.TextHeading;
+            else e.TextColor = UiPalette.TextPrimary;
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            e.ArrowColor = e.Item != null && e.Item.Enabled ? UiPalette.TextSecondary : UiPalette.TextMuted;
+            base.OnRenderArrow(e);
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            using (var p = new Pen(UiPalette.Border))
+                e.Graphics.DrawLine(p, 8, y, e.Item.Width - 8, y);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var g = e.Graphics;
+            var old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = e.ImageRectangle;
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+            using (var p = new Pen(UiPalette.AccentBright, 1.8f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                p.LineJoin = LineJoin.Round;
+                g.DrawLines(p, new[]
+                {
+                    new PointF(cx - 4f, cy),
+                    new PointF(cx - 1f, cy + 3.5f),
+                    new PointF(cx + 4.5f, cy - 3.5f),
+                });
+            }
+            g.SmoothingMode = old;
+        }
+
+        private sealed class DarkMenuColors : ProfessionalColorTable
+        {
+            public DarkMenuColors() { UseSystemColors = false; }
+            public override Color ToolStripDropDownBackground { get { return UiPalette.BgSurface; } }
+            public override Color ImageMarginGradientBegin { get { return UiPalette.BgSurface; } }
+            public override Color ImageMarginGradientMiddle { get { return UiPalette.BgSurface; } }
+            public override Color ImageMarginGradientEnd { get { return UiPalette.BgSurface; } }
+            public override Color MenuBorder { get { return UiPalette.Border; } }
+            public override Color MenuItemBorder { get { return Color.Transparent; } }
+            public override Color MenuItemSelected { get { return UiPalette.BgHover; } }
+            public override Color MenuItemSelectedGradientBegin { get { return UiPalette.BgHover; } }
+            public override Color MenuItemSelectedGradientEnd { get { return UiPalette.BgHover; } }
+            public override Color MenuItemPressedGradientBegin { get { return UiPalette.BgSurfaceAlt; } }
+            public override Color MenuItemPressedGradientMiddle { get { return UiPalette.BgSurfaceAlt; } }
+            public override Color MenuItemPressedGradientEnd { get { return UiPalette.BgSurfaceAlt; } }
+            public override Color MenuStripGradientBegin { get { return UiPalette.BgHeader; } }
+            public override Color MenuStripGradientEnd { get { return UiPalette.BgHeader; } }
+            public override Color SeparatorDark { get { return UiPalette.Border; } }
+            public override Color SeparatorLight { get { return UiPalette.Border; } }
+            public override Color CheckBackground { get { return Color.Transparent; } }
+            public override Color CheckSelectedBackground { get { return Color.Transparent; } }
+            public override Color CheckPressedBackground { get { return Color.Transparent; } }
+        }
+    }
+
+    /// <summary>Generated "album art" tile used by the Modern Sidebar layout.</summary>
+    internal static class ArtPainter
+    {
+        private static readonly Color[] Hues =
+        {
+            Color.FromArgb(192, 38, 211),
+            Color.FromArgb(124, 58, 237),
+            Color.FromArgb(219, 39, 119),
+            Color.FromArgb(79, 70, 229),
+            Color.FromArgb(147, 51, 234),
+            Color.FromArgb(225, 29, 72),
+            Color.FromArgb(37, 99, 235),
+        };
+
+        public static void Paint(Graphics g, Rectangle r, Track track)
+        {
+            if (r.Width <= 2 || r.Height <= 2) return;
+            var old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float radius = Math.Max(4f, r.Width * 0.16f);
+
+            if (track == null)
+            {
+                using (var b = new LinearGradientBrush(r, UiPalette.BgHover, UiPalette.BgSurfaceAlt, 45f))
+                    Gfx.FillRound(g, b, r, radius);
+                float gs = r.Width * 0.42f;
+                GlyphPainter.Draw(g, Glyph.Music, new RectangleF(r.X + (r.Width - gs) / 2f, r.Y + (r.Height - gs) / 2f, gs, gs), UiPalette.TextMuted);
+                g.SmoothingMode = old;
+                return;
+            }
+
+            string seed = !string.IsNullOrWhiteSpace(track.Album) ? track.Album
+                : (!string.IsNullOrWhiteSpace(track.Artist) ? track.Artist : track.DisplayTitle);
+            seed = seed ?? "";
+            int hash = 17;
+            foreach (char ch in seed.ToLowerInvariant()) hash = unchecked(hash * 31 + ch);
+            hash = hash & 0x7fffffff;
+            Color c1 = Hues[hash % Hues.Length];
+            Color c2 = Hues[(hash / 7 + 1) % Hues.Length];
+            if (c1 == c2) c2 = Hues[(hash + 3) % Hues.Length];
+
+            using (var b = new LinearGradientBrush(r, c1, Gfx.Mix(c2, Color.Black, 0.25f), 50f))
+                Gfx.FillRound(g, b, r, radius);
+            using (var gloss = new LinearGradientBrush(r, Color.FromArgb(60, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                Gfx.FillRound(g, gloss, new RectangleF(r.X, r.Y, r.Width, r.Height * 0.55f), radius);
+
+            string initials = Initials(seed);
+            using (var f = new Font("Segoe UI Semibold", Math.Max(6f, r.Height * 0.34f), FontStyle.Regular, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, initials, f, r, Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            g.SmoothingMode = old;
+        }
+
+        private static string Initials(string s)
+        {
+            var parts = s.Split(new[] { ' ', '-', '_', '.', '(', '[' }, StringSplitOptions.RemoveEmptyEntries);
+            string res = "";
+            foreach (var p in parts)
+            {
+                char c = p[0];
+                if (!char.IsLetterOrDigit(c)) continue;
+                res += char.ToUpperInvariant(c);
+                if (res.Length == 2) break;
+            }
+            return res.Length > 0 ? res : "\u266A";
+        }
+    }
+
+    public sealed class ArtTile : Control
+    {
+        private Track _track;
+
+        public ArtTile()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Size = new Size(Gfx.S(56), Gfx.S(56));
+        }
+
+        public void SetTrack(Track t)
+        {
+            _track = t;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            ArtPainter.Paint(e.Graphics, new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), _track);
+        }
+    }
+
+    /// <summary>Sidebar playlist entry used by the Modern Sidebar layout.</summary>
+    public sealed class SidebarItem : Control
+    {
+        private bool _hover;
+        private bool _selected;
+        private int _count;
+        private readonly Font _font = new Font("Segoe UI", 9.5f);
+        private readonly Font _boldFont = new Font("Segoe UI Semibold", 9.5f);
+        private readonly Font _badgeFont = new Font("Segoe UI", 7.75f);
+
+        public bool Selected
+        {
+            get { return _selected; }
+            set { _selected = value; Invalidate(); }
+        }
+
+        public int Count
+        {
+            get { return _count; }
+            set { _count = value; Invalidate(); }
+        }
+
+        public SidebarItem()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, false);
+            BackColor = UiPalette.BgSidebar;
+            Height = Gfx.S(38);
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; Invalidate(); }
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = new RectangleF(0, Gfx.S(2), ClientSize.Width - 1, ClientSize.Height - Gfx.S(4));
+            if (_selected || _hover)
+            {
+                using (var b = new SolidBrush(_selected ? UiPalette.BgSelected : UiPalette.BgHover))
+                    Gfx.FillRound(g, b, r, Gfx.S(8));
+            }
+            if (_selected)
+            {
+                using (var b = new SolidBrush(UiPalette.Accent))
+                    Gfx.FillRound(g, b, new RectangleF(r.X + Gfx.S(2), r.Y + Gfx.S(9), Gfx.S(3), r.Height - Gfx.S(18)), Gfx.S(1.5f));
+            }
+
+            int gs = Gfx.S(15);
+            GlyphPainter.Draw(g, Glyph.Playlist, new RectangleF(Gfx.S(14), (ClientSize.Height - gs) / 2f, gs, gs),
+                _selected ? UiPalette.AccentBright : UiPalette.TextMuted);
+
+            string badge = _count.ToString();
+            int badgeW = Math.Max(Gfx.S(24), TextRenderer.MeasureText(badge, _badgeFont).Width + Gfx.S(8));
+            int badgeH = Gfx.S(18);
+            var badgeR = new RectangleF(ClientSize.Width - badgeW - Gfx.S(10), (ClientSize.Height - badgeH) / 2f, badgeW, badgeH);
+            using (var b = new SolidBrush(_selected ? Color.FromArgb(70, UiPalette.Accent) : UiPalette.BgSurfaceAlt))
+                Gfx.FillRound(g, b, badgeR, badgeH / 2f);
+            TextRenderer.DrawText(g, badge, _badgeFont, Rectangle.Round(badgeR),
+                _selected ? UiPalette.TextHeading : UiPalette.TextMuted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            int textX = Gfx.S(40);
+            TextRenderer.DrawText(g, Text, _selected ? _boldFont : _font,
+                new Rectangle(textX, 0, (int)badgeR.X - textX - Gfx.S(6), ClientSize.Height),
+                _selected ? UiPalette.TextHeading : UiPalette.TextPrimary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _font.Dispose();
+                _boldFont.Dispose();
+                _badgeFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>Playlist hero header used by the Modern Sidebar layout.</summary>
+    public sealed class HeroPanel : Panel
+    {
+        private string _title = "";
+        private string _subtitle = "";
+        private readonly Font _overFont = new Font("Segoe UI Semibold", 7.75f);
+        private readonly Font _titleFont = new Font("Segoe UI Semibold", 20f);
+        private readonly Font _subFont = new Font("Segoe UI", 9f);
+        private LinearGradientBrush _bg;
+        private int _bgHeight = -1;
+
+        public int TextRight { get; set; }
+
+        public string Title
+        {
+            get { return _title; }
+            set { if (_title != value) { _title = value ?? ""; Invalidate(false); } }
+        }
+
+        public string Subtitle
+        {
+            get { return _subtitle; }
+            set { if (_subtitle != value) { _subtitle = value ?? ""; Invalidate(false); } }
+        }
+
+        public HeroPanel()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = UiPalette.BgWindow;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            int h = Math.Max(2, ClientSize.Height);
+            if (_bg == null || _bgHeight != h)
+            {
+                if (_bg != null) _bg.Dispose();
+                _bg = new LinearGradientBrush(new Rectangle(0, 0, 10, h),
+                    Gfx.Mix(UiPalette.BgWindow, UiPalette.Accent, 0.13f), UiPalette.BgWindow, 90f);
+                _bgHeight = h;
+            }
+            e.Graphics.FillRectangle(_bg, ClientRectangle);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            int x = Gfx.S(24);
+            int right = TextRight > 0 ? TextRight : ClientSize.Width - Gfx.S(16);
+            int w = Math.Max(40, right - x);
+            TextRenderer.DrawText(g, "PLAYLIST", _overFont, new Rectangle(x, Gfx.S(16), w, Gfx.S(16)), UiPalette.AccentBright,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, _title, _titleFont, new Rectangle(x - Gfx.S(2), Gfx.S(32), w, Gfx.S(42)), UiPalette.TextHeading,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, _subtitle, _subFont, new Rectangle(x, Gfx.S(74), w, Gfx.S(20)), UiPalette.TextSecondary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_bg != null) _bg.Dispose();
+                _overFont.Dispose();
+                _titleFont.Dispose();
+                _subFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>Compact sidebar track card used by the Modern Sidebar layout.</summary>
+    public sealed class TrackInfoCard : Control
+    {
+        private Track _track;
+        private readonly System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>> _rows =
+            new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>>();
+        private readonly Font _headerFont = new Font("Segoe UI Semibold", 7.75f);
+        private readonly Font _titleFont = new Font("Segoe UI Semibold", 9.75f);
+        private readonly Font _artistFont = new Font("Segoe UI", 8.5f);
+        private readonly Font _keyFont = new Font("Segoe UI", 8f);
+        private readonly Font _valFont = new Font("Segoe UI", 8.25f);
+
+        public TrackInfoCard()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = UiPalette.BgSidebar;
+        }
+
+        public void SetTrack(Track track)
+        {
+            _track = track;
+            _rows.Clear();
+            if (track != null)
+            {
+                AddIfAny("Album", track.Album);
+                AddIfAny("Year", track.Date);
+                AddIfAny("Genre", track.Genre);
+                if (!string.IsNullOrWhiteSpace(track.Codec))
+                {
+                    string tech = track.Codec;
+                    if (track.BitrateKbps > 0) tech += " \u00B7 " + track.BitrateKbps + "k";
+                    if (track.SampleRate > 0) tech += " \u00B7 " + (track.SampleRate / 1000.0).ToString("0.#") + "kHz";
+                    _rows.Add(new System.Collections.Generic.KeyValuePair<string, string>("Format", tech));
+                }
+                if (track.ReplayGain != null && track.ReplayGain.HasAnyGain)
+                {
+                    if (track.ReplayGain.TrackGainDb.HasValue)
+                        _rows.Add(new System.Collections.Generic.KeyValuePair<string, string>("RG Track", string.Format("{0:+0.00;-0.00;+0.00} dB", track.ReplayGain.TrackGainDb.Value)));
+                    if (track.ReplayGain.AlbumGainDb.HasValue)
+                        _rows.Add(new System.Collections.Generic.KeyValuePair<string, string>("RG Album", string.Format("{0:+0.00;-0.00;+0.00} dB", track.ReplayGain.AlbumGainDb.Value)));
+                }
+            }
+            Invalidate();
+        }
+
+        private void AddIfAny(string key, string val)
+        {
+            if (!string.IsNullOrWhiteSpace(val)) _rows.Add(new System.Collections.Generic.KeyValuePair<string, string>(key, val));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            g.Clear(BackColor);
+
+            int pad = Gfx.S(12);
+            var card = new RectangleF(pad - Gfx.S(2), Gfx.S(4), w - pad * 2 + Gfx.S(4), h - Gfx.S(14));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var b = new SolidBrush(UiPalette.BgSurface))
+                Gfx.FillRound(g, b, card, Gfx.S(10));
+            using (var p = new Pen(UiPalette.Border))
+                Gfx.DrawRound(g, p, card, Gfx.S(10));
+            g.SmoothingMode = SmoothingMode.None;
+
+            int x = (int)card.X + Gfx.S(12);
+            int innerW = (int)card.Width - Gfx.S(24);
+            int y = (int)card.Y + Gfx.S(10);
+            TextRenderer.DrawText(g, "TRACK INFO", _headerFont, new Rectangle(x, y, innerW, Gfx.S(16)), UiPalette.TextMuted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            y += Gfx.S(24);
+
+            int art = Gfx.S(52);
+            ArtPainter.Paint(g, new Rectangle(x, y, art, art), _track);
+            int tx = x + art + Gfx.S(10);
+            int tw = Math.Max(10, x + innerW - tx);
+            if (_track == null)
+            {
+                TextRenderer.DrawText(g, "No track selected", _titleFont, new Rectangle(tx, y + Gfx.S(6), tw, Gfx.S(20)), UiPalette.TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(g, "Pick a song to see details", _artistFont, new Rectangle(tx, y + Gfx.S(26), tw, Gfx.S(18)), UiPalette.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                return;
+            }
+
+            TextRenderer.DrawText(g, _track.DisplayTitle, _titleFont, new Rectangle(tx, y + Gfx.S(4), tw, Gfx.S(22)), UiPalette.TextHeading,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            string artist = string.IsNullOrWhiteSpace(_track.Artist) ? "Unknown artist" : _track.Artist;
+            TextRenderer.DrawText(g, artist, _artistFont, new Rectangle(tx, y + Gfx.S(26), tw, Gfx.S(18)), UiPalette.TextSecondary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            y += art + Gfx.S(10);
+
+            int keyW = Gfx.S(60);
+            int rowH = Gfx.S(19);
+            int bottom = (int)card.Bottom - Gfx.S(8);
+            foreach (var kv in _rows)
+            {
+                if (y + rowH > bottom) break;
+                TextRenderer.DrawText(g, kv.Key, _keyFont, new Rectangle(x, y, keyW, rowH), UiPalette.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                Color vc = kv.Key.StartsWith("RG") ? UiPalette.AccentBright : UiPalette.TextPrimary;
+                TextRenderer.DrawText(g, kv.Value, _valFont, new Rectangle(x + keyW, y, innerW - keyW, rowH), vc,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                y += rowH;
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _headerFont.Dispose();
+                _titleFont.Dispose();
+                _artistFont.Dispose();
+                _keyFont.Dispose();
+                _valFont.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }
