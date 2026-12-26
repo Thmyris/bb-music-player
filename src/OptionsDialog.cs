@@ -162,7 +162,7 @@ namespace BBMusicPlayer
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(S(560), S(476));
+            ClientSize = new Size(S(560), S(492));
             BackColor = UiPalette.BgWindow;
             ForeColor = UiPalette.TextPrimary;
             Font = new Font("Segoe UI", 9f);
@@ -246,14 +246,14 @@ namespace BBMusicPlayer
 
             var hintLbl = new Label
             {
-                Text = "Tip: Click Bind... to capture any key combo or Mouse4 / Mouse5 / Middle Click / Wheel.",
+                Text = "Tip: Click Bind... to capture any key combo or Mouse4 / Mouse5 / Middle Click / Wheel.\nMouse Back / Forward always switch tracks when hovering over the app window.",
                 Location = new Point(pad, y),
-                Size = new Size(innerW, S(18)),
+                Size = new Size(innerW, S(34)),
                 ForeColor = UiPalette.TextMuted,
                 Font = new Font("Segoe UI", 8.25f),
             };
             Controls.Add(hintLbl);
-            y += S(28);
+            y += S(44);
 
             var resetBtn = DialogUi.MakeButton("Reset Hotkeys", new Point(pad, y), new Size(S(112), S(32)), false);
             resetBtn.Click += (s, e) =>

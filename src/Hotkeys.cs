@@ -17,7 +17,9 @@ namespace BBMusicPlayer
     /// System-wide hotkey manager supporting both keyboard keys and mouse buttons
     /// (Mouse4/XButton1, Mouse5/XButton2, Middle Click, Wheel Up/Down) with optional modifiers
     /// (Ctrl/Alt/Shift/Win). Uses WH_KEYBOARD_LL and WH_MOUSE_LL so bindings work globally even
-    /// when the player is minimized or unfocused.
+    /// when the player is minimized or unfocused. Also switches tracks when clicking Mouse Back
+    /// (XButton1) or Forward (XButton2) while hovering over any part of the main window, even
+    /// when global hotkeys are disabled or those buttons are unbound.
     /// </summary>
     public sealed class GlobalHotkeyManager : IDisposable
     {
@@ -73,19 +75,27 @@ namespace BBMusicPlayer
         private static extern IntPtr GetModuleHandle(string lpModuleName);
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPhysicalPoint(POINT point);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
 
         private const int WH_KEYBOARD_LL = 13;
         private const int WH_MOUSE_LL = 14;
         private const int WM_KEYDOWN = 0x0100;
         private const int WM_SYSKEYDOWN = 0x0104;
-        private const int WM_MBUTTONDOWN = 0x0207;
-        private const int WM_MOUSEWHEEL = 0x020A;
-        private const int WM_XBUTTONDOWN = 0x020B;
-        private const int VK_SHIFT = 0x10;
-        private const int VK_CONTROL = 0x11;
-        private const int VK_MENU = 0x12;
-        private const int VK_LWIN = 0x5B;
-        private const int VK_RWIN = 0x5C;
+        internal const int WM_MBUTTONDOWN = 0x0207;
+        internal const int WM_MOUSEWHEEL = 0x020A;
+        internal const int WM_XBUTTONDOWN = 0x020B;
+        internal const int WM_XBUTTONUP = 0x020C;
+        private const uint GA_ROOT = 2;
+        internal const int VK_SHIFT = 0x10;
+        internal const int VK_CONTROL = 0x11;
+        internal const int VK_MENU = 0x12;
+        internal const int VK_LWIN = 0x5B;
+        internal const int VK_RWIN = 0x5C;
 
         private readonly Control _invokeTarget;
         private readonly Action<string> _onAction;
@@ -93,15 +103,33 @@ namespace BBMusicPlayer
         private readonly HookProc _msProc;
         private IntPtr _kbHook = IntPtr.Zero;
         private IntPtr _msHook = IntPtr.Zero;
+        private IntPtr _targetHandle = IntPtr.Zero;
         private List<HotkeyBinding> _bindings = new List<HotkeyBinding>();
         private volatile bool _enabled = true;
+        private volatile bool _hoverMouseNavEnabled = true;
         private volatile bool _suspended;
+        private bool _suppressX1Up;
+        private bool _suppressX2Up;
         private bool _disposed;
 
         public bool Suspended
         {
             get { return _suspended; }
             set { _suspended = value; }
+        }
+
+        public bool HoverMouseNavEnabled
+        {
+            get { return _hoverMouseNavEnabled; }
+            set
+            {
+                _hoverMouseNavEnabled = value;
+                if (!DisableInTests && !_disposed)
+                {
+                    if (_enabled || _hoverMouseNavEnabled) InstallMouseHook();
+                    else UninstallMouseHook();
+                }
+            }
         }
 
         public GlobalHotkeyManager(Control invokeTarget, Action<string> onAction)
@@ -122,51 +150,95 @@ namespace BBMusicPlayer
             }
             _bindings = copy;
             _enabled = enabled;
-            if (enabled && !DisableInTests) Install();
-            else Uninstall();
+            RefreshTargetHandle();
+            if (!DisableInTests && !_disposed)
+            {
+                if (enabled) InstallKeyboardHook();
+                else UninstallKeyboardHook();
+
+                if (enabled || _hoverMouseNavEnabled) InstallMouseHook();
+                else UninstallMouseHook();
+            }
         }
 
-        private void Install()
+        private void RefreshTargetHandle()
         {
-            if (_disposed || DisableInTests) return;
-            IntPtr mod = IntPtr.Zero;
+            if (_invokeTarget != null && !_invokeTarget.IsDisposed && _invokeTarget.IsHandleCreated)
+                _targetHandle = _invokeTarget.Handle;
+            else
+                _targetHandle = IntPtr.Zero;
+        }
+
+        private static IntPtr CurrentModuleHandle()
+        {
             try
             {
                 using (var cur = Process.GetCurrentProcess())
                 using (var m = cur.MainModule)
-                    mod = GetModuleHandle(m != null ? m.ModuleName : null);
+                    return GetModuleHandle(m != null ? m.ModuleName : null);
             }
-            catch { }
-
-            if (_kbHook == IntPtr.Zero)
-                _kbHook = SetWindowsHookEx(WH_KEYBOARD_LL, _kbProc, mod, 0);
-            if (_msHook == IntPtr.Zero)
-                _msHook = SetWindowsHookEx(WH_MOUSE_LL, _msProc, mod, 0);
+            catch
+            {
+                return IntPtr.Zero;
+            }
         }
 
-        private void Uninstall()
+        private void InstallKeyboardHook()
+        {
+            if (_disposed || DisableInTests || _kbHook != IntPtr.Zero) return;
+            _kbHook = SetWindowsHookEx(WH_KEYBOARD_LL, _kbProc, CurrentModuleHandle(), 0);
+        }
+
+        private void InstallMouseHook()
+        {
+            if (_disposed || DisableInTests || _msHook != IntPtr.Zero) return;
+            _msHook = SetWindowsHookEx(WH_MOUSE_LL, _msProc, CurrentModuleHandle(), 0);
+        }
+
+        private void UninstallKeyboardHook()
         {
             if (_kbHook != IntPtr.Zero)
             {
                 try { UnhookWindowsHookEx(_kbHook); } catch { }
                 _kbHook = IntPtr.Zero;
             }
+        }
+
+        private void UninstallMouseHook()
+        {
             if (_msHook != IntPtr.Zero)
             {
                 try { UnhookWindowsHookEx(_msHook); } catch { }
                 _msHook = IntPtr.Zero;
             }
+            _suppressX1Up = false;
+            _suppressX2Up = false;
         }
 
         private static bool IsDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
-        private static bool ModifiersMatch(HotkeyBinding b)
+        private static bool ModifiersMatch(HotkeyBinding b, Func<int, bool> isKeyDown)
         {
-            bool ctrl = IsDown(VK_CONTROL);
-            bool alt = IsDown(VK_MENU);
-            bool shift = IsDown(VK_SHIFT);
-            bool win = IsDown(VK_LWIN) || IsDown(VK_RWIN);
+            bool ctrl = isKeyDown(VK_CONTROL);
+            bool alt = isKeyDown(VK_MENU);
+            bool shift = isKeyDown(VK_SHIFT);
+            bool win = isKeyDown(VK_LWIN) || isKeyDown(VK_RWIN);
             return b.Ctrl == ctrl && b.Alt == alt && b.Shift == shift && b.Win == win;
+        }
+
+        private static bool HasAnyModifier(Func<int, bool> isKeyDown)
+        {
+            return isKeyDown(VK_CONTROL) || isKeyDown(VK_MENU) || isKeyDown(VK_SHIFT) ||
+                   isKeyDown(VK_LWIN) || isKeyDown(VK_RWIN);
+        }
+
+        private bool IsPointOverTarget(int x, int y)
+        {
+            IntPtr target = _targetHandle;
+            if (target == IntPtr.Zero || !IsWindowVisible(target)) return false;
+            IntPtr hit = WindowFromPhysicalPoint(new POINT { x = x, y = y });
+            if (hit == IntPtr.Zero) return false;
+            return hit == target || GetAncestor(hit, GA_ROOT) == target;
         }
 
         private void Dispatch(string actionId)
@@ -192,7 +264,7 @@ namespace BBMusicPlayer
                         for (int i = 0; i < list.Count; i++)
                         {
                             var b = list[i];
-                            if (string.IsNullOrEmpty(b.MouseButton) && b.KeyCode == vk && ModifiersMatch(b))
+                            if (string.IsNullOrEmpty(b.MouseButton) && b.KeyCode == vk && ModifiersMatch(b, IsDown))
                             {
                                 Dispatch(b.ActionId);
                                 if (b.Suppress) return (IntPtr)1;
@@ -205,42 +277,100 @@ namespace BBMusicPlayer
             return CallNextHookEx(_kbHook, code, wParam, lParam);
         }
 
+        internal string ProcessMouseMessage(
+            int msg,
+            uint mouseData,
+            int x,
+            int y,
+            Func<int, int, bool> isOverTarget,
+            Func<int, bool> isKeyDown,
+            out bool suppress)
+        {
+            suppress = false;
+            if (msg == WM_XBUTTONUP)
+            {
+                int upBtn = (int)((mouseData >> 16) & 0xFFFF);
+                if (upBtn == 1 && _suppressX1Up) { _suppressX1Up = false; suppress = true; }
+                else if (upBtn == 2 && _suppressX2Up) { _suppressX2Up = false; suppress = true; }
+                return null;
+            }
+
+            if (_suspended) return null;
+
+            string btn = null;
+            int xBtn = 0;
+            if (msg == WM_XBUTTONDOWN)
+            {
+                xBtn = (int)((mouseData >> 16) & 0xFFFF);
+                btn = xBtn == 1 ? "XButton1" : (xBtn == 2 ? "XButton2" : null);
+            }
+            else if (msg == WM_MBUTTONDOWN)
+            {
+                btn = "Middle";
+            }
+            else if (msg == WM_MOUSEWHEEL)
+            {
+                short delta = (short)((mouseData >> 16) & 0xFFFF);
+                btn = delta > 0 ? "WheelUp" : (delta < 0 ? "WheelDown" : null);
+            }
+
+            if (btn == null) return null;
+
+            bool matchedGlobal = false;
+            if (_enabled)
+            {
+                var list = _bindings;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var b = list[i];
+                    if (string.Equals(b.MouseButton, btn, StringComparison.Ordinal) && ModifiersMatch(b, isKeyDown))
+                    {
+                        matchedGlobal = true;
+                        if (b.Suppress)
+                        {
+                            suppress = true;
+                            if (xBtn == 1) _suppressX1Up = true;
+                            else if (xBtn == 2) _suppressX2Up = true;
+                        }
+                        return b.ActionId;
+                    }
+                }
+            }
+
+            if (!matchedGlobal && xBtn != 0 && _hoverMouseNavEnabled &&
+                !HasAnyModifier(isKeyDown) && isOverTarget != null && isOverTarget(x, y))
+            {
+                suppress = true;
+                if (xBtn == 1) _suppressX1Up = true;
+                else if (xBtn == 2) _suppressX2Up = true;
+                return xBtn == 1 ? "Prev" : "Next";
+            }
+
+            return null;
+        }
+
         private IntPtr OnMouseHook(int code, IntPtr wParam, IntPtr lParam)
         {
-            if (code >= 0 && _enabled && !_suspended)
+            if (code >= 0)
             {
                 int msg = wParam.ToInt32();
-                string btn = null;
-                if (msg == WM_XBUTTONDOWN)
+                if (msg == WM_XBUTTONUP)
                 {
-                    var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                    int hi = (int)((ms.mouseData >> 16) & 0xFFFF);
-                    btn = hi == 1 ? "XButton1" : (hi == 2 ? "XButton2" : null);
-                }
-                else if (msg == WM_MBUTTONDOWN)
-                {
-                    btn = "Middle";
-                }
-                else if (msg == WM_MOUSEWHEEL)
-                {
-                    var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                    short delta = (short)((ms.mouseData >> 16) & 0xFFFF);
-                    btn = delta > 0 ? "WheelUp" : (delta < 0 ? "WheelDown" : null);
-                }
-
-                if (btn != null)
-                {
-                    var list = _bindings;
-                    for (int i = 0; i < list.Count; i++)
+                    if (_suppressX1Up || _suppressX2Up)
                     {
-                        var b = list[i];
-                        if (string.Equals(b.MouseButton, btn, StringComparison.Ordinal) && ModifiersMatch(b))
-                        {
-                            Dispatch(b.ActionId);
-                            if (b.Suppress) return (IntPtr)1;
-                            break;
-                        }
+                        var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                        bool suppress;
+                        ProcessMouseMessage(msg, ms.mouseData, ms.pt.x, ms.pt.y, IsPointOverTarget, IsDown, out suppress);
+                        if (suppress) return (IntPtr)1;
                     }
+                }
+                else if (!_suspended && (msg == WM_XBUTTONDOWN || (_enabled && (msg == WM_MBUTTONDOWN || msg == WM_MOUSEWHEEL))))
+                {
+                    var ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    bool suppress;
+                    string action = ProcessMouseMessage(msg, ms.mouseData, ms.pt.x, ms.pt.y, IsPointOverTarget, IsDown, out suppress);
+                    if (action != null) Dispatch(action);
+                    if (suppress) return (IntPtr)1;
                 }
             }
             return CallNextHookEx(_msHook, code, wParam, lParam);
@@ -250,7 +380,9 @@ namespace BBMusicPlayer
         {
             if (_disposed) return;
             _disposed = true;
-            Uninstall();
+            _targetHandle = IntPtr.Zero;
+            UninstallKeyboardHook();
+            UninstallMouseHook();
         }
     }
 }

@@ -32,6 +32,7 @@ internal static class TestRunner
             Run("AudioTagReader extensions & track IDs", TestTagReaderHelpers);
             Run("Spectrum FFT interpolation (no flat bass plateaus, variable bar counts)", TestSpectrumFft);
             Run("Playlist multi-select, drag reorder, and shuffle", TestPlaylistMultiSelectAndReorder);
+            Run("Hover mouse Back/Forward navigation & global hotkey precedence", TestHoverMouseNavigation);
             Run("MainForm hidden GUI smoke (both layouts) & zero focus steal", () => TestMainFormHidden(outDir));
             Run("OptionsDialog, GlobalHotkeysDialog, TrackDelayDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
             Run("Zero foreground hits during entire hidden test run", () =>
@@ -207,6 +208,62 @@ internal static class TestRunner
             var ids = new HashSet<string>();
             foreach (var t in tracks) ids.Add(t.Id);
             Assert(ids.Count == 10, "Shuffle must keep all 10 unique tracks");
+        }
+    }
+
+    private static void TestHoverMouseNavigation()
+    {
+        const uint X1 = 1u << 16;
+        const uint X2 = 2u << 16;
+        Func<int, bool> noKeys = vk => false;
+        Func<int, bool> ctrlDown = vk => vk == GlobalHotkeyManager.VK_CONTROL;
+        Func<int, int, bool> overApp = (x, y) => true;
+        Func<int, int, bool> outsideApp = (x, y) => false;
+
+        using (var mgr = new GlobalHotkeyManager(null, _ => { }))
+        {
+            // Works while hovering even when global hotkeys are disabled
+            mgr.Configure(new List<HotkeyBinding>(), false);
+            bool sup;
+            string act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X1, 100, 100, overApp, noKeys, out sup);
+            Assert(act == "Prev" && sup, "Hover XButton1 should dispatch Prev and suppress when global hotkeys are off");
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONUP, X1, 100, 100, outsideApp, noKeys, out sup);
+            Assert(act == null && sup, "Matching XButton1 UP should be suppressed even if cursor moved away");
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONUP, X1, 100, 100, outsideApp, noKeys, out sup);
+            Assert(act == null && !sup, "Stray XButton1 UP must not be suppressed");
+
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X2, 100, 100, overApp, noKeys, out sup);
+            Assert(act == "Next" && sup, "Hover XButton2 should dispatch Next and suppress");
+            mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONUP, X2, 100, 100, overApp, noKeys, out sup);
+            Assert(sup, "Matching XButton2 UP should be suppressed");
+
+            // Outside the window -> ignored
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X1, 10, 10, outsideApp, noKeys, out sup);
+            Assert(act == null && !sup, "XButton1 outside app should be ignored");
+
+            // Modifier held with no matching global binding -> ignored
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X1, 100, 100, overApp, ctrlDown, out sup);
+            Assert(act == null && !sup, "Ctrl+XButton1 should not trigger plain hover prev");
+
+            // Suspended (e.g. capturing a hotkey binding) -> ignored
+            mgr.Suspended = true;
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X2, 100, 100, overApp, noKeys, out sup);
+            Assert(act == null && !sup, "Suspended manager must ignore hover mouse clicks");
+            mgr.Suspended = false;
+
+            // Global binding takes precedence (no double-fire)
+            var bindings = new List<HotkeyBinding>
+            {
+                new HotkeyBinding { ActionId = "Mute", MouseButton = "XButton1", Suppress = true },
+                new HotkeyBinding { ActionId = "PlayPause", MouseButton = "XButton2", Suppress = false },
+            };
+            mgr.Configure(bindings, true);
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X1, 100, 100, overApp, noKeys, out sup);
+            Assert(act == "Mute" && sup, "Global suppressed XButton1 binding should win over hover Prev");
+            mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONUP, X1, 100, 100, overApp, noKeys, out sup);
+
+            act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X2, 100, 100, overApp, noKeys, out sup);
+            Assert(act == "PlayPause" && !sup, "Global unsuppressed XButton2 binding should win without falling back to hover Next");
         }
     }
 
