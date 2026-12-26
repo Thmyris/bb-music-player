@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.26)
+
+- **Windows — Cleaner Track Info format readout:** removed the sample-rate suffix (`kHz`) from the Modern Sidebar **Track Info** card so **Format** shows codec and bitrate only (Properties metadata is unchanged).
+
 ## v0.26 (2026-12-27)
 
 - **Android — Swipe album cover to change track:** added an option (enabled by default in **Settings → Album Covers**) to swipe the album cover left or right on the **Player** tab to skip to the next or previous track with smooth slide feedback.

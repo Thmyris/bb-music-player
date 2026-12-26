@@ -899,7 +899,6 @@ namespace BBMusicPlayer
                 {
                     string tech = track.Codec;
                     if (track.BitrateKbps > 0) tech += " \u00B7 " + track.BitrateKbps + "k";
-                    if (track.SampleRate > 0) tech += " \u00B7 " + (track.SampleRate / 1000.0).ToString("0.#") + "kHz";
                     _rows.Add(new System.Collections.Generic.KeyValuePair<string, string>("Format", tech));
                 }
                 if (track.ReplayGain != null && track.ReplayGain.HasAnyGain)
