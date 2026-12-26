@@ -1,0 +1,5 @@
+yt-dlp[default,deno]
+mutagen
+# Optional: only needed when using Google OAuth (client_secret.json) instead of browser cookies
+google-api-python-client
+google-auth-oauthlib

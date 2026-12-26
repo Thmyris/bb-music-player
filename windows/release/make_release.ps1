@@ -26,6 +26,7 @@ $App = @{
 }
 
 $root = Split-Path $PSScriptRoot -Parent
+$repoRoot = Split-Path $root -Parent
 $out = Join-Path $PSScriptRoot 'out'
 $version = [regex]::Match((Get-Content (Join-Path $root $App.VersionFile) -Raw), $App.VersionPattern).Groups[1].Value
 if (-not $version) { throw "No version found in $($App.VersionFile) with $($App.VersionPattern)." }
@@ -44,6 +45,14 @@ if (Test-Path $out) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory
 $stage = Join-Path $out "stage\$($App.Short)"
 New-Item -ItemType Directory -Force $stage | Out-Null
 foreach ($f in $App.Files) { Copy-Item -Path (Join-Path $root $f) -Destination $stage -Recurse -Force }
+$updaterSrc = Join-Path $repoRoot 'updater'
+if (Test-Path $updaterSrc) {
+    $updaterDst = Join-Path $stage 'updater'
+    New-Item -ItemType Directory -Force $updaterDst | Out-Null
+    Get-ChildItem $updaterSrc -File | Where-Object { $_.Extension -in @('.py', '.pyw', '.txt') } | ForEach-Object {
+        Copy-Item $_.FullName -Destination $updaterDst -Force
+    }
+}
 if (-not (Test-Path (Join-Path $stage "$($App.Short).exe"))) { throw "The build has no $($App.Short).exe among the Files to ship." }
 
 "[2/4] Portable: $($App.Short)-Portable.zip..."

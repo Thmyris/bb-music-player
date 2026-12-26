@@ -25,6 +25,7 @@ internal static class TestRunner
         QuietWindows.Install();
         GlobalHotkeyManager.DisableInTests = true;
         PipeControlServer.DisableInTests = true;
+        UpdaterRunner.DisableAutoRefreshInTests = true;
         try
         {
             Application.EnableVisualStyles();
@@ -38,6 +39,7 @@ internal static class TestRunner
             Run("Playlist multi-select, drag reorder, and shuffle", TestPlaylistMultiSelectAndReorder);
             Run("Hover mouse Back/Forward navigation & global hotkey precedence", TestHoverMouseNavigation);
             Run("PipeControlServer loopback handles write-first and read-first clients", TestPipeLoopback);
+            Run("UpdaterRunner quoting & locator + UpdaterDialog hidden smoke", () => TestUpdaterHidden(outDir));
             Run("MainForm hidden GUI smoke (both layouts) & zero focus steal", () => TestMainFormHidden(outDir));
             Run("OptionsDialog, GlobalHotkeysDialog, TrackDelayDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
             Run("Zero foreground hits during entire hidden test run", () =>
@@ -393,6 +395,28 @@ internal static class TestRunner
             Assert(noBtn.Left < yesBtn.Left - 100, "No button should be on the left, separated from Yes");
             Assert(!yesBtn.Enabled && yesBtn.Text == "Yes (3s)", "Yes button should start disabled at 3s");
             delDlg.Close();
+            Application.DoEvents();
+        }
+    }
+
+    private static void TestUpdaterHidden(string outDir)
+    {
+        Assert(UpdaterRunner.QuoteArg("simple") == "simple", "Simple arg should stay unquoted");
+        Assert(UpdaterRunner.QuoteArg("two words") == "\"two words\"", "Spaces should be quoted");
+        Assert(UpdaterRunner.QuoteArg("C:\\path with spaces\\") == "\"C:\\path with spaces\\\\\"", "Trailing backslash before quote must be escaped");
+        string built = UpdaterRunner.BuildArgs("updater.py", "--playlist", "my list");
+        Assert(built == "updater.py --playlist \"my list\"", "Unexpected BuildArgs: " + built);
+
+        using (var dlg = new UpdaterDialog(null))
+        {
+            dlg.Show();
+            Application.DoEvents();
+            using (var bmp = new Bitmap(dlg.Width, dlg.Height))
+            {
+                dlg.DrawToBitmap(bmp, new Rectangle(0, 0, dlg.Width, dlg.Height));
+                bmp.Save(Path.Combine(outDir, "updater_dialog.png"));
+            }
+            dlg.Close();
             Application.DoEvents();
         }
     }

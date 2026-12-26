@@ -1025,6 +1025,8 @@ namespace BBMusicPlayer
             mEdit.DropDownItems.Add("Clear Current Playlist", null, (s, e) => ClearCurrentPlaylist());
 
             var mLibrary = new ToolStripMenuItem("Library");
+            mLibrary.DropDownItems.Add("Updater (YouTube / Spotify Sync)...", null, (s, e) => OpenUpdaterDialog());
+            mLibrary.DropDownItems.Add(new ToolStripSeparator());
             mLibrary.DropDownItems.Add("Refresh Tags & ReplayGain", null, (s, e) => RefreshTagsForCurrentPlaylist());
             mLibrary.DropDownItems.Add("Scan Missing ReplayGain (ffmpeg)", null, (s, e) => StartReplayGainScan(false));
             mLibrary.DropDownItems.Add("Rescan All ReplayGain", null, (s, e) => StartReplayGainScan(true));
@@ -2072,6 +2074,27 @@ namespace BBMusicPlayer
                     src, displayDb, clip);
                 _rgPillBtn.ForeColor = UiPalette.AccentBright;
             }
+        }
+
+        private void OpenUpdaterDialog()
+        {
+            using (var dlg = new UpdaterDialog((name, folder) => AddSyncedFolderPlaylist(name, folder)))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void AddSyncedFolderPlaylist(string name, string folder)
+        {
+            var pl = new Playlist { Id = Guid.NewGuid().ToString("N"), Name = name };
+            _playlists.Add(pl);
+            _activePlaylistIdx = _playlists.Count - 1;
+            _settings.ActivePlaylistIndex = _activePlaylistIdx;
+            if (!_settings.LibraryFolders.Contains(folder)) _settings.LibraryFolders.Add(folder);
+            RefreshPlaylistLists();
+            RefreshPlaylistView();
+            AddPathsToCurrentPlaylist(new[] { folder });
+            AppStore.SaveSettings(_settings);
         }
 
         private void OpenReplayGainDialog()
