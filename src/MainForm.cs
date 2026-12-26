@@ -83,6 +83,14 @@ namespace BBMusicPlayer
         private readonly ContextMenuStrip _trackMenu = new ContextMenuStrip();
         private readonly ContextMenuStrip _orderMenu = new ContextMenuStrip();
         private readonly ContextMenuStrip _delayMenu = new ContextMenuStrip();
+        private readonly ContextMenuStrip _trayMenu = new ContextMenuStrip();
+        private NotifyIcon _trayIcon;
+        private PipeControlServer _pipeServer;
+        private volatile MusicPipeState _pipeSnapshot = new MusicPipeState();
+        private bool _hiddenToBackground;
+        private bool _syncingTaskbar;
+        private string _lastPipeKey = "";
+        private DateTime _lastPipePushUtc = DateTime.MinValue;
         private bool _delayActive;
         private DateTime _delayEndUtc;
         private int _pendingNextPlaylistIdx = -1;
@@ -141,8 +149,14 @@ namespace BBMusicPlayer
             BuildTrackContextMenu();
             BuildOrderMenu();
             BuildDelayMenu();
+            BuildTrayIcon();
             WireSharedEvents();
             ApplyLayout(_settings.Layout, false);
+
+            _pipeServer = new PipeControlServer(
+                () => _pipeSnapshot,
+                (cmd, val) => SafeUi(() => HandlePipeCommand(cmd, val)),
+                embedded => SafeUi(() => { SyncTaskbarAndTrayState(); PushPipeState(true); }));
 
             _volumeCtrl.Value = _settings.Volume;
             _timeLeft.Text = "0:00";
@@ -155,16 +169,19 @@ namespace BBMusicPlayer
             UpdateDelayPill();
             UpdateTransportUi();
             UpdateStatusTech();
+            PushPipeState(true);
 
             HandleCreated += (s, e) =>
             {
                 Theme.Current.ApplyTitleBar(Handle);
                 _hotkeys.Configure(_settings.Hotkeys, _settings.GlobalHotkeysEnabled);
             };
-            Load += (s, e) => { ApplySplittersIfFoobar(); LayoutHeader(); };
+            Load += (s, e) => { ApplySplittersIfFoobar(); LayoutHeader(); SyncTaskbarAndTrayState(); PushPipeState(true); };
             Resize += (s, e) =>
             {
                 if (_capMax != null) _capMax.Maximized = WindowState == FormWindowState.Maximized;
+                if (!_syncingTaskbar && WindowState == FormWindowState.Minimized && !PipeControlServer.DisableInTests)
+                    HideToBackground();
             };
 
             _uiTimer.Interval = 33;
@@ -1406,6 +1423,7 @@ namespace BBMusicPlayer
             _statusBanner.Text = "";
             UpdateDelayPill();
             UpdateStatusTech();
+            PushPipeState(false);
         }
 
         private void PlayPendingNextNow()
@@ -1498,6 +1516,7 @@ namespace BBMusicPlayer
                 _timeRight.Text = AppStore.FormatDuration(dur);
             }
             UpdateStatusTech();
+            PushPipeState(false);
         }
 
         private Playlist ActivePlaylist
@@ -2336,11 +2355,171 @@ namespace BBMusicPlayer
             return b;
         }
 
+        private void BuildTrayIcon()
+        {
+            _trayMenu.Renderer = _menuRenderer;
+            var miShow = new ToolStripMenuItem("Show BarkBark Music") { ForeColor = UiPalette.TextHeading };
+            miShow.Click += (s, e) => ShowFromBackground();
+            var miPlay = new ToolStripMenuItem("Play / Pause") { ForeColor = UiPalette.TextPrimary };
+            miPlay.Click += (s, e) => HandlePipeCommand("toggle", 0);
+            var miPrev = new ToolStripMenuItem("Previous") { ForeColor = UiPalette.TextPrimary };
+            miPrev.Click += (s, e) => HandlePipeCommand("prev", 0);
+            var miNext = new ToolStripMenuItem("Next") { ForeColor = UiPalette.TextPrimary };
+            miNext.Click += (s, e) => HandlePipeCommand("next", 0);
+            var miStop = new ToolStripMenuItem("Stop") { ForeColor = UiPalette.TextPrimary };
+            miStop.Click += (s, e) => HandlePipeCommand("stop", 0);
+            var miExit = new ToolStripMenuItem("Exit") { ForeColor = UiPalette.TextPrimary };
+            miExit.Click += (s, e) => Close();
+            _trayMenu.Items.AddRange(new ToolStripItem[]
+            {
+                miShow,
+                new ToolStripSeparator(),
+                miPlay, miPrev, miNext, miStop,
+                new ToolStripSeparator(),
+                miExit,
+            });
+
+            _trayIcon = new NotifyIcon
+            {
+                Text = App.Name,
+                Icon = Icon,
+                ContextMenuStrip = _trayMenu,
+                Visible = false,
+            };
+            _trayIcon.MouseClick += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left) ShowFromBackground();
+            };
+            _trayIcon.DoubleClick += (s, e) => ShowFromBackground();
+        }
+
+        private void SyncTaskbarAndTrayState()
+        {
+            bool embedded = _pipeServer != null && _pipeServer.HasEmbeddedClient;
+            bool wantShowInTaskbar = !_hiddenToBackground && !embedded;
+            bool wantTray = _hiddenToBackground && !embedded && !PipeControlServer.DisableInTests;
+            if (_trayIcon != null && _trayIcon.Visible != wantTray)
+                _trayIcon.Visible = wantTray;
+            if (!_syncingTaskbar && ShowInTaskbar != wantShowInTaskbar)
+            {
+                _syncingTaskbar = true;
+                try { ShowInTaskbar = wantShowInTaskbar; }
+                finally { _syncingTaskbar = false; }
+            }
+        }
+
+        private void HideToBackground()
+        {
+            _hiddenToBackground = true;
+            Hide();
+            SyncTaskbarAndTrayState();
+            PushPipeState(true);
+        }
+
+        private void ShowFromBackground()
+        {
+            _hiddenToBackground = false;
+            SyncTaskbarAndTrayState();
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+            PushPipeState(true);
+        }
+
+        private void HandlePipeCommand(string cmd, double value)
+        {
+            switch ((cmd ?? "").ToLowerInvariant())
+            {
+                case "toggle":
+                    if (_engine.IsActive) TogglePause(); else PlayOrResume();
+                    break;
+                case "play":
+                    if (_engine.IsActive && _engine.IsPaused) TogglePause();
+                    else if (!_engine.IsActive) PlayOrResume();
+                    break;
+                case "pause":
+                    if (_engine.IsActive && !_engine.IsPaused) TogglePause();
+                    break;
+                case "stop": StopPlayback(); break;
+                case "prev": PlayPrevious(); break;
+                case "next": PlayNext(false); break;
+                case "play_now": PlayPendingNextNow(); break;
+                case "delay_stop": CancelTrackDelay(); break;
+                case "vol_set":
+                {
+                    float v = Math.Max(0f, Math.Min(1f, (float)value));
+                    _isMuted = v <= 0.0005f;
+                    if (v > 0.01f) _preMuteVolume = v;
+                    _settings.Volume = v;
+                    _volumeCtrl.Value = v;
+                    UpdateVolumeUi();
+                    UpdateGainAndStatus();
+                    break;
+                }
+                case "vol_delta": AdjustVolume((float)value); break;
+                case "mute_toggle": ToggleMute(); break;
+                case "seek":
+                    if (_playingTrack != null)
+                    {
+                        long posMs = (long)Math.Max(0.0, value);
+                        if (_playingTrack.DurationMs > 0 && posMs > _playingTrack.DurationMs) posMs = _playingTrack.DurationMs;
+                        try { _engine.Play(_playingTrack.FilePath, posMs); UpdateTransportUi(); } catch { }
+                    }
+                    break;
+                case "show": ShowFromBackground(); break;
+                case "hide": HideToBackground(); break;
+                case "toggle_window":
+                    if (Visible && !_hiddenToBackground && WindowState != FormWindowState.Minimized) HideToBackground();
+                    else ShowFromBackground();
+                    break;
+                case "exit": Close(); return;
+            }
+            PushPipeState(true);
+        }
+
+        private void PushPipeState(bool force)
+        {
+            var snap = new MusicPipeState
+            {
+                pid = System.Diagnostics.Process.GetCurrentProcess().Id,
+                exe = Application.ExecutablePath ?? "",
+                visible = Visible && !_hiddenToBackground && WindowState != FormWindowState.Minimized,
+                playing = _engine.IsActive && !_engine.IsPaused,
+                paused = _engine.IsActive && _engine.IsPaused,
+                title = _playingTrack != null ? (_playingTrack.DisplayTitle ?? "") : "",
+                artist = _playingTrack != null ? (_playingTrack.Artist ?? "") : "",
+                posMs = _engine.IsActive ? _engine.PositionMs : 0,
+                durMs = _playingTrack != null ? _playingTrack.DurationMs : 0,
+                volume = _settings.Volume,
+                muted = _isMuted,
+                delayActive = _delayActive,
+                delayRemainingSec = _delayActive ? Math.Max(0.0, (_delayEndUtc - DateTime.UtcNow).TotalSeconds) : 0.0,
+                delayEnabled = _settings.TrackDelay != null && _settings.TrackDelay.Enabled,
+            };
+            _pipeSnapshot = snap;
+
+            if (_pipeServer == null) return;
+            string key = string.Format("{0}|{1}|{2}|{3}|{4}|{5:0.00}|{6}|{7}|{8}",
+                snap.visible, snap.playing, snap.paused, snap.title, snap.artist,
+                snap.volume, snap.muted, snap.delayActive, snap.delayEnabled);
+            DateTime now = DateTime.UtcNow;
+            bool changed = key != _lastPipeKey;
+            bool timedPush = (snap.playing || snap.delayActive) && (now - _lastPipePushUtc).TotalMilliseconds >= 400;
+            if (!force && !changed && !timedPush) return;
+
+            _lastPipeKey = key;
+            _lastPipePushUtc = now;
+            _pipeServer.BroadcastState(snap, force || changed);
+        }
+
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
             _scanCancel = true;
             _uiTimer.Stop();
             _hotkeys.Dispose();
+            if (_pipeServer != null) _pipeServer.Dispose();
+            if (_trayIcon != null) { _trayIcon.Visible = false; }
             _engine.Stop();
 
             if (WindowState == FormWindowState.Normal)
@@ -2374,6 +2553,9 @@ namespace BBMusicPlayer
                 _trackMenu.Dispose();
                 _orderMenu.Dispose();
                 _delayMenu.Dispose();
+                _trayMenu.Dispose();
+                if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); }
+                if (_pipeServer != null) _pipeServer.Dispose();
                 _volTip.Dispose();
                 _headerTitleFont.Dispose();
                 _brandFont.Dispose();

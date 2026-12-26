@@ -20,6 +20,7 @@ internal static class TestRunner
 
         QuietWindows.Install();
         GlobalHotkeyManager.DisableInTests = true;
+        PipeControlServer.DisableInTests = true;
         try
         {
             Application.EnableVisualStyles();

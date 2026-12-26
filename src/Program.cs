@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace BBMusicPlayer
@@ -8,11 +9,21 @@ namespace BBMusicPlayer
         [STAThread]
         private static void Main()
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            using (var form = new MainForm())
+            bool createdNew;
+            using (var mutex = new Mutex(true, "Local\\BBMusicPlayer_SingleInstance", out createdNew))
             {
-                Application.Run(form);
+                if (!createdNew)
+                {
+                    PipeControlServer.SendCommandToRunningInstance("show");
+                    return;
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var form = new MainForm())
+                {
+                    Application.Run(form);
+                }
             }
         }
     }

@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Embedded taskbar control & minimize to tray:** added a direct named-pipe server for BB Taskbar integration and single-instance launching; minimizing hides to the system tray when standalone, or exclusively to the BB Taskbar music pill (no tray icon, no separate taskbar window button) when embedded mode is active.
+
 - **Header Order button no longer clipped on launch:** fixed a layout bug where the Search box overlapped the Order dropdown when the app first opened in Foobar Dense mode.
 
 - **Pause after track:** configurable fixed (seconds or `15s` / `3m` / `10m` / `15m` presets) or random min–max delay between tracks with a live countdown, `Play Now` / `Stop` controls, and auto-saving settings (accessible from the status bar `Delay` pill or Options).
