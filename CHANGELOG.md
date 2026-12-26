@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.19)
+## v0.20 (2026-12-26)
 
 - **Pause after track with countdown & random delay:** added a configurable delay between tracks (seconds input, `15s` / `3m` / `10m` / `15m` quick presets, optional random min–max range per track, and auto-saving). Available from the **Delay** pill on **Player** and the collapsible **Pause after track** card in **Settings**, with a live countdown banner (**Play Now** / **Stop**) while waiting between tracks.
 
