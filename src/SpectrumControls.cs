@@ -7,24 +7,28 @@ namespace BBMusicPlayer
 {
     public static class UiPalette
     {
-        public static readonly Color BgWindow = Color.FromArgb(14, 16, 21);
-        public static readonly Color BgSidebar = Color.FromArgb(19, 21, 27);
-        public static readonly Color BgSurface = Color.FromArgb(22, 24, 31);
-        public static readonly Color BgSurfaceAlt = Color.FromArgb(28, 31, 41);
-        public static readonly Color BgHover = Color.FromArgb(34, 38, 50);
-        public static readonly Color BgSelected = Color.FromArgb(44, 27, 54);
-        public static readonly Color Border = Color.FromArgb(40, 44, 58);
-        public static readonly Color Accent = Color.FromArgb(192, 38, 211);      // BarkBark Music magenta #C026D3
+        public static readonly Color BgWindow = Color.FromArgb(13, 13, 18);
+        public static readonly Color BgHeader = Color.FromArgb(17, 17, 24);
+        public static readonly Color BgSidebar = Color.FromArgb(17, 17, 24);
+        public static readonly Color BgDock = Color.FromArgb(19, 19, 27);
+        public static readonly Color BgSurface = Color.FromArgb(22, 22, 31);
+        public static readonly Color BgSurfaceAlt = Color.FromArgb(29, 29, 40);
+        public static readonly Color BgHover = Color.FromArgb(35, 35, 48);
+        public static readonly Color BgSelected = Color.FromArgb(50, 29, 62);
+        public static readonly Color Border = Color.FromArgb(38, 38, 52);
+        public static readonly Color Accent = Color.FromArgb(192, 38, 211);       // BarkBark Music magenta #C026D3
         public static readonly Color AccentBright = Color.FromArgb(232, 121, 249); // #E879F9
-        public static readonly Color AccentSoft = Color.FromArgb(124, 58, 237);  // #7C3AED violet
-        public static readonly Color TextHeading = Color.FromArgb(245, 246, 250);
-        public static readonly Color TextPrimary = Color.FromArgb(220, 224, 235);
-        public static readonly Color TextMuted = Color.FromArgb(138, 144, 164);
+        public static readonly Color AccentSoft = Color.FromArgb(124, 58, 237);   // #7C3AED violet
+        public static readonly Color TextHeading = Color.FromArgb(246, 246, 251);
+        public static readonly Color TextPrimary = Color.FromArgb(218, 219, 232);
+        public static readonly Color TextSecondary = Color.FromArgb(168, 170, 192);
+        public static readonly Color TextMuted = Color.FromArgb(116, 119, 142);
     }
 
     /// <summary>
-    /// Modern anti-aliased dark FFT spectrum visualizer with magenta-to-violet gradient bars
-    /// and gently falling peak caps. Zero per-frame GDI allocations.
+    /// Transparent FFT spectrum visualizer: magenta-to-violet gradient bars with rounded tops,
+    /// falling peak caps and a soft mirrored reflection. Brushes are cached per size, so frames
+    /// allocate no GDI objects.
     /// </summary>
     public sealed class SpectrumAnalyzerControl : Control
     {
@@ -33,18 +37,17 @@ namespace BBMusicPlayer
         private readonly float[] _peaks = new float[BarCount];
         private readonly float[] _scratch = new float[BarCount];
 
-        private readonly Pen _gridPen = new Pen(Color.FromArgb(28, 31, 42));
-        private readonly Brush _barBrushLow = new SolidBrush(UiPalette.Accent);
-        private readonly Brush _barBrushMid = new SolidBrush(Color.FromArgb(168, 50, 226));
-        private readonly Brush _barBrushHigh = new SolidBrush(UiPalette.AccentSoft);
+        private readonly Brush _restBrush = new SolidBrush(Color.FromArgb(46, 40, 62));
         private readonly Brush _peakBrush = new SolidBrush(UiPalette.AccentBright);
-        private readonly Brush _labelBrush = new SolidBrush(Color.FromArgb(95, 102, 124));
-        private readonly Font _labelFont = new Font("Segoe UI", 7.25f, FontStyle.Regular);
+        private LinearGradientBrush _barBrush;
+        private LinearGradientBrush _reflectBrush;
+        private Size _brushSize;
 
         public SpectrumAnalyzerControl()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = UiPalette.BgWindow;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
         }
 
         public void UpdateFromEngine(AudioEngine engine)
@@ -69,30 +72,44 @@ namespace BBMusicPlayer
             if (changed) Invalidate();
         }
 
+        private void EnsureBrushes(int top, int baseY, int reflectH)
+        {
+            var size = new Size(ClientSize.Width, ClientSize.Height);
+            if (_barBrush != null && size == _brushSize) return;
+            if (_barBrush != null) _barBrush.Dispose();
+            if (_reflectBrush != null) _reflectBrush.Dispose();
+
+            _barBrush = new LinearGradientBrush(new Rectangle(0, top - 1, 10, Math.Max(2, baseY - top + 2)), Color.White, Color.White, 90f);
+            _barBrush.InterpolationColors = new ColorBlend
+            {
+                Colors = new[] { Color.FromArgb(244, 171, 252), UiPalette.Accent, UiPalette.AccentSoft },
+                Positions = new[] { 0f, 0.45f, 1f },
+            };
+            _reflectBrush = new LinearGradientBrush(new Rectangle(0, baseY, 10, Math.Max(2, reflectH + 1)),
+                Color.FromArgb(70, UiPalette.AccentSoft), Color.FromArgb(0, UiPalette.AccentSoft), 90f);
+            _brushSize = size;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             int w = ClientSize.Width;
             int h = ClientSize.Height;
-            if (w <= 4 || h <= 4) return;
+            if (w <= 8 || h <= 8) return;
 
-            g.Clear(UiPalette.BgWindow);
+            int padX = Gfx.S(8);
+            int top = Gfx.S(14);
+            int bottom = Gfx.S(6);
+            int usable = Math.Max(10, h - top - bottom);
+            int plotH = (int)(usable * 0.80f);
+            int reflectH = usable - plotH;
+            int baseY = top + plotH;
+            EnsureBrushes(top, baseY, reflectH);
 
-            int padX = 14;
-            int topPad = 8;
-            int bottomPad = 8;
             int plotW = Math.Max(10, w - padX * 2);
-            int plotH = Math.Max(10, h - topPad - bottomPad);
-
-            // Subtle horizontal guide lines
-            for (int i = 1; i <= 3; i++)
-            {
-                int y = topPad + (int)(plotH * (i / 4.0));
-                g.DrawLine(_gridPen, padX, y, padX + plotW, y);
-            }
-
             float step = (float)plotW / BarCount;
-            int barW = Math.Max(2, (int)Math.Floor(step) - 2);
+            int gap = step >= 6 ? 2 : 1;
+            int barW = Math.Max(2, (int)Math.Floor(step) - gap);
 
             for (int i = 0; i < BarCount; i++)
             {
@@ -101,21 +118,20 @@ namespace BBMusicPlayer
                 if (lv > 0.004f)
                 {
                     int bh = Math.Max(2, (int)Math.Round(lv * plotH));
-                    int y = topPad + plotH - bh;
-                    Brush b = i < BarCount / 3 ? _barBrushLow : (i < (BarCount * 2) / 3 ? _barBrushMid : _barBrushHigh);
-                    g.FillRectangle(b, x, y, barW, bh);
+                    g.FillRectangle(_barBrush, x, baseY - bh, barW, bh);
+                    int rh = Math.Min(reflectH, (int)Math.Round(bh * 0.35f));
+                    if (rh > 0) g.FillRectangle(_reflectBrush, x, baseY + 1, barW, rh);
                 }
                 else
                 {
-                    // Subtle resting baseline tick
-                    g.FillRectangle(_gridPen.Brush, x, topPad + plotH - 2, barW, 2);
+                    g.FillRectangle(_restBrush, x, baseY - 2, barW, 2);
                 }
 
                 float pk = _peaks[i];
                 if (pk > 0.015f)
                 {
-                    int py = topPad + plotH - (int)Math.Round(pk * plotH);
-                    g.FillRectangle(_peakBrush, x, Math.Max(topPad, py - 2), barW, 2);
+                    int py = baseY - (int)Math.Round(pk * plotH);
+                    g.FillRectangle(_peakBrush, x, Math.Max(top, py - 3), barW, 2);
                 }
             }
         }
@@ -124,31 +140,24 @@ namespace BBMusicPlayer
         {
             if (disposing)
             {
-                _gridPen.Dispose();
-                _barBrushLow.Dispose();
-                _barBrushMid.Dispose();
-                _barBrushHigh.Dispose();
+                _restBrush.Dispose();
                 _peakBrush.Dispose();
-                _labelBrush.Dispose();
-                _labelFont.Dispose();
+                if (_barBrush != null) _barBrush.Dispose();
+                if (_reflectBrush != null) _reflectBrush.Dispose();
             }
             base.Dispose(disposing);
         }
     }
 
-    /// <summary>
-    /// Modern dark horizontal volume slider with filled magenta track and circular thumb.
-    /// </summary>
+    /// <summary>Thin rounded volume slider with a gradient fill and a white thumb.</summary>
     public sealed class ModernVolumeSlider : Control
     {
         private float _value = 0.85f;
         private bool _dragging;
         private bool _hovered;
 
-        private readonly Brush _trackBg = new SolidBrush(Color.FromArgb(46, 50, 66));
-        private readonly Brush _trackFill = new SolidBrush(UiPalette.Accent);
+        private readonly Brush _trackBg = new SolidBrush(Color.FromArgb(48, 48, 66));
         private readonly Brush _thumbBrush = new SolidBrush(Color.White);
-        private readonly Pen _thumbRing = new Pen(UiPalette.Accent, 1.5f);
 
         public event Action<float> VolumeChanged;
 
@@ -169,8 +178,8 @@ namespace BBMusicPlayer
         public ModernVolumeSlider()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = UiPalette.BgSurface;
-            Size = new Size(106, 24);
+            BackColor = UiPalette.BgDock;
+            Size = new Size(Gfx.S(110), Gfx.S(24));
             Cursor = Cursors.Hand;
         }
 
@@ -202,11 +211,12 @@ namespace BBMusicPlayer
             SetAndNotify(_value + (e.Delta > 0 ? 0.04f : -0.04f));
         }
 
+        private int Pad { get { return Gfx.S(8); } }
+
         private void UpdateFromX(int x)
         {
-            int pad = 8;
-            int span = Math.Max(1, ClientSize.Width - pad * 2);
-            SetAndNotify((x - pad) / (float)span);
+            int span = Math.Max(1, ClientSize.Width - Pad * 2);
+            SetAndNotify((x - Pad) / (float)span);
         }
 
         private void SetAndNotify(float v)
@@ -225,24 +235,28 @@ namespace BBMusicPlayer
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(BackColor);
             int w = ClientSize.Width;
             int h = ClientSize.Height;
-            g.Clear(UiPalette.BgSurface);
 
-            int pad = 8;
-            int trackH = 4;
-            int trackY = (h - trackH) / 2;
+            int pad = Pad;
+            float trackH = Gfx.S(4);
+            float trackY = (h - trackH) / 2f;
             int span = Math.Max(1, w - pad * 2);
-            int fillW = (int)Math.Round(_value * span);
+            float fillW = _value * span;
 
-            g.FillRectangle(_trackBg, pad, trackY, span, trackH);
-            if (fillW > 0) g.FillRectangle(_trackFill, pad, trackY, fillW, trackH);
+            Gfx.FillRound(g, _trackBg, new RectangleF(pad, trackY, span, trackH), trackH / 2f);
+            if (fillW > 1f)
+            {
+                var fillR = new RectangleF(pad, trackY, fillW, trackH);
+                using (var b = new LinearGradientBrush(new RectangleF(pad - 1, trackY, span + 2, trackH), UiPalette.AccentSoft, UiPalette.AccentBright, 0f))
+                    Gfx.FillRound(g, b, fillR, trackH / 2f);
+            }
 
-            int r = (_hovered || _dragging) ? 6 : 5;
-            int cx = pad + fillW;
-            int cy = h / 2;
+            float r = (_hovered || _dragging) ? Gfx.S(7) : Gfx.S(5.5f);
+            float cx = pad + fillW;
+            float cy = h / 2f;
             g.FillEllipse(_thumbBrush, cx - r, cy - r, r * 2, r * 2);
-            g.DrawEllipse(_thumbRing, cx - r, cy - r, r * 2, r * 2);
         }
 
         protected override void Dispose(bool disposing)
@@ -250,17 +264,13 @@ namespace BBMusicPlayer
             if (disposing)
             {
                 _trackBg.Dispose();
-                _trackFill.Dispose();
                 _thumbBrush.Dispose();
-                _thumbRing.Dispose();
             }
             base.Dispose(disposing);
         }
     }
 
-    /// <summary>
-    /// Full-width modern dark seek bar with magenta progress fill and circular thumb.
-    /// </summary>
+    /// <summary>Rounded seek bar: gradient progress, thumb appears on hover/drag.</summary>
     public sealed class ModernSeekBar : Control
     {
         private long _durationMs;
@@ -269,18 +279,17 @@ namespace BBMusicPlayer
         private bool _hovered;
         private long _dragPosMs;
 
-        private readonly Brush _trackBg = new SolidBrush(Color.FromArgb(42, 46, 62));
-        private readonly Brush _trackFill = new SolidBrush(UiPalette.Accent);
+        private readonly Brush _trackBg = new SolidBrush(Color.FromArgb(44, 44, 61));
         private readonly Brush _thumbBrush = new SolidBrush(Color.White);
-        private readonly Pen _thumbRing = new Pen(UiPalette.AccentBright, 1.5f);
+        private readonly Brush _thumbGlow = new SolidBrush(Color.FromArgb(70, UiPalette.AccentBright));
 
         public event Action<long> SeekCommitted;
 
         public ModernSeekBar()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = UiPalette.BgSurface;
-            Height = 16;
+            BackColor = UiPalette.BgDock;
+            Height = Gfx.S(18);
             Cursor = Cursors.Hand;
         }
 
@@ -335,11 +344,12 @@ namespace BBMusicPlayer
             }
         }
 
+        private int Pad { get { return Gfx.S(8); } }
+
         private long PosFromX(int x)
         {
-            int pad = 12;
-            int span = Math.Max(1, ClientSize.Width - pad * 2);
-            double frac = Math.Max(0.0, Math.Min(1.0, (x - pad) / (double)span));
+            int span = Math.Max(1, ClientSize.Width - Pad * 2);
+            double frac = Math.Max(0.0, Math.Min(1.0, (x - Pad) / (double)span));
             return (long)Math.Round(frac * _durationMs);
         }
 
@@ -347,30 +357,35 @@ namespace BBMusicPlayer
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(BackColor);
             int w = ClientSize.Width;
             int h = ClientSize.Height;
-            g.Clear(UiPalette.BgSurface);
 
-            int pad = 12;
-            int trackH = (_hovered || _dragging) ? 5 : 4;
-            int trackY = (h - trackH) / 2;
+            int pad = Pad;
+            bool hot = _hovered || _dragging;
+            float trackH = hot ? Gfx.S(5) : Gfx.S(4);
+            float trackY = (h - trackH) / 2f;
             int span = Math.Max(1, w - pad * 2);
 
             double frac = _durationMs > 0
                 ? Math.Max(0.0, Math.Min(1.0, (_dragging ? _dragPosMs : _positionMs) / (double)_durationMs))
                 : 0.0;
-            int fillW = (int)Math.Round(frac * span);
+            float fillW = (float)(frac * span);
 
-            g.FillRectangle(_trackBg, pad, trackY, span, trackH);
-            if (fillW > 0) g.FillRectangle(_trackFill, pad, trackY, fillW, trackH);
-
-            if (_durationMs > 0)
+            Gfx.FillRound(g, _trackBg, new RectangleF(pad, trackY, span, trackH), trackH / 2f);
+            if (fillW > 1f)
             {
-                int r = (_hovered || _dragging) ? 6 : 4;
-                int cx = pad + fillW;
-                int cy = h / 2;
+                using (var b = new LinearGradientBrush(new RectangleF(pad - 1, trackY, span + 2, trackH), UiPalette.AccentSoft, UiPalette.AccentBright, 0f))
+                    Gfx.FillRound(g, b, new RectangleF(pad, trackY, fillW, trackH), trackH / 2f);
+            }
+
+            if (_durationMs > 0 && hot)
+            {
+                float r = Gfx.S(6.5f);
+                float cx = pad + fillW;
+                float cy = h / 2f;
+                g.FillEllipse(_thumbGlow, cx - r - Gfx.S(3), cy - r - Gfx.S(3), (r + Gfx.S(3)) * 2, (r + Gfx.S(3)) * 2);
                 g.FillEllipse(_thumbBrush, cx - r, cy - r, r * 2, r * 2);
-                g.DrawEllipse(_thumbRing, cx - r, cy - r, r * 2, r * 2);
             }
         }
 
@@ -379,23 +394,19 @@ namespace BBMusicPlayer
             if (disposing)
             {
                 _trackBg.Dispose();
-                _trackFill.Dispose();
                 _thumbBrush.Dispose();
-                _thumbRing.Dispose();
+                _thumbGlow.Dispose();
             }
             base.Dispose(disposing);
         }
     }
 
-    /// <summary>
-    /// Crisp circular play/pause accent button with anti-aliased vector glyph.
-    /// </summary>
+    /// <summary>Gradient circular play/pause button with a soft hover glow.</summary>
     public sealed class CirclePlayButton : Control
     {
         private bool _isPlaying;
         private bool _hovered;
-        private readonly Brush _bgNormal = new SolidBrush(UiPalette.Accent);
-        private readonly Brush _bgHover = new SolidBrush(Color.FromArgb(212, 58, 230));
+        private bool _down;
 
         public bool IsPlaying
         {
@@ -406,52 +417,57 @@ namespace BBMusicPlayer
         public CirclePlayButton()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Size = new Size(42, 42);
+            SetStyle(ControlStyles.Selectable, false);
+            Size = new Size(Gfx.S(48), Gfx.S(48));
             Cursor = Cursors.Hand;
-            BackColor = UiPalette.BgSurface;
+            BackColor = UiPalette.BgDock;
         }
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; _down = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); _down = true; Invalidate(); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _down = false; Invalidate(); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(UiPalette.BgSurface);
+            g.Clear(BackColor);
 
-            int d = Math.Min(ClientSize.Width, ClientSize.Height) - 2;
-            int x = (ClientSize.Width - d) / 2;
-            int y = (ClientSize.Height - d) / 2;
-            g.FillEllipse(_hovered ? _bgHover : _bgNormal, x, y, d, d);
+            float full = Math.Min(ClientSize.Width, ClientSize.Height) - 1;
+            float glow = Gfx.S(4);
+            float d = full - glow * 2;
+            if (_down) d -= Gfx.S(2);
+            float x = (ClientSize.Width - d) / 2f;
+            float y = (ClientSize.Height - d) / 2f;
 
-            int cx = ClientSize.Width / 2;
-            int cy = ClientSize.Height / 2;
+            if (_hovered)
+            {
+                using (var gb = new SolidBrush(Color.FromArgb(55, UiPalette.Accent)))
+                    g.FillEllipse(gb, x - glow, y - glow, d + glow * 2, d + glow * 2);
+            }
+            var circle = new RectangleF(x, y, d, d);
+            Color c1 = _hovered ? Color.FromArgb(214, 70, 232) : UiPalette.Accent;
+            using (var b = new LinearGradientBrush(circle, c1, UiPalette.AccentSoft, 45f))
+                g.FillEllipse(b, circle);
+
+            float cx = ClientSize.Width / 2f;
+            float cy = ClientSize.Height / 2f;
+            float u = d / 40f;
             if (_isPlaying)
             {
-                g.FillRectangle(Brushes.White, cx - 5, cy - 7, 3.5f, 14f);
-                g.FillRectangle(Brushes.White, cx + 1.5f, cy - 7, 3.5f, 14f);
+                Gfx.FillRound(g, Brushes.White, new RectangleF(cx - 6.5f * u, cy - 8f * u, 4.5f * u, 16f * u), 1.5f * u);
+                Gfx.FillRound(g, Brushes.White, new RectangleF(cx + 2f * u, cy - 8f * u, 4.5f * u, 16f * u), 1.5f * u);
             }
             else
             {
-                var pts = new[]
+                g.FillPolygon(Brushes.White, new[]
                 {
-                    new PointF(cx - 4f, cy - 7.5f),
-                    new PointF(cx + 8f, cy),
-                    new PointF(cx - 4f, cy + 7.5f),
-                };
-                g.FillPolygon(Brushes.White, pts);
+                    new PointF(cx - 5f * u, cy - 9f * u),
+                    new PointF(cx + 9f * u, cy),
+                    new PointF(cx - 5f * u, cy + 9f * u),
+                });
             }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                _bgNormal.Dispose();
-                _bgHover.Dispose();
-            }
-            base.Dispose(disposing);
         }
     }
 }

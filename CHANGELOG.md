@@ -2,6 +2,11 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.2)
+
+- **Fresh new look:** playlist header with name, track count and total length, spectrum visualizer beside it, playlist sidebar with track counts, generated cover art for the playing song, crisp vector buttons, and a rounded search box.
+- **Built-in title bar:** the Windows title bar is gone; the dark header now holds the window buttons and drags the window, while snapping, resizing and the shadow still work.
+
 ## v0.2 (2026-12-26)
 
 - **Modern dark BarkBark UI redesign:** replaced the retro light-gray toolbar layout with a cohesive obsidian dark interface featuring a dark titlebar, always-visible header search bar, left playlist sidebar with compact Track Info card, collapsible magenta-to-violet gradient FFT visualizer, custom dark virtual track table with dedicated RG column and custom dark scrollbar, and a pinned bottom player dock with circular magenta Play/Pause, Order toggle, ReplayGain pill, and modern horizontal volume slider.

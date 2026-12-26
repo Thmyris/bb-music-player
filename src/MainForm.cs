@@ -1,7 +1,8 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -24,17 +25,29 @@ namespace BBMusicPlayer
         private readonly TrackInfoCard _trackInfo = new TrackInfoCard();
         private readonly VirtualPlaylistView _playlistView = new VirtualPlaylistView();
         private readonly FlowLayoutPanel _playlistListPanel = new FlowLayoutPanel();
-        private readonly TextBox _searchBox = new TextBox();
+        private readonly SearchField _searchField = new SearchField();
+        private readonly TextBox _searchBox;
+        private readonly HeroPanel _hero = new HeroPanel();
+        private readonly ArtTile _nowArt = new ArtTile();
+        private readonly Panel _bottomDock = new Panel();
 
         private readonly Label _nowTitle = new Label();
         private readonly Label _nowSub = new Label();
         private readonly Label _timeLeft = new Label();
         private readonly Label _timeRight = new Label();
         private readonly Label _volPct = new Label();
-        private readonly Button _orderBtn = new Button();
-        private readonly Button _rgPillBtn = new Button();
+        private readonly IconButton _orderBtn = new IconButton();
+        private readonly IconButton _volIcon = new IconButton();
+        private readonly PillButton _rgPillBtn = new PillButton();
         private readonly Label _statusBanner = new Label();
-        private readonly Panel _spectrumHost = new Panel();
+        private IconButton _prevBtn;
+        private IconButton _nextBtn;
+        private IconButton _stopBtn;
+        private Panel _header;
+        private CaptionButton _capMin, _capMax, _capClose;
+
+        private readonly Font _brandFont = new Font("Segoe UI Semibold", 11f);
+        private Bitmap _brandBmp;
 
         private readonly System.Windows.Forms.Timer _uiTimer = new System.Windows.Forms.Timer();
         private readonly ContextMenuStrip _trackMenu = new ContextMenuStrip();
@@ -46,6 +59,7 @@ namespace BBMusicPlayer
         private AppliedGain _currentAppliedGain;
         private List<Track> _visibleTracks = new List<Track>();
         private string _searchQuery = "";
+        private string _orderName = "In order";
         private volatile bool _scanCancel;
         private volatile bool _scanRunning;
 
@@ -55,6 +69,7 @@ namespace BBMusicPlayer
             _settings = AppStore.LoadSettings();
             _playlists = AppStore.LoadPlaylists();
             _activePlaylistIdx = Math.Max(0, Math.Min(_playlists.Count - 1, _settings.ActivePlaylistIndex));
+            _searchBox = _searchField.Box;
 
             Text = App.Name;
             StartPosition = FormStartPosition.CenterScreen;
@@ -66,6 +81,7 @@ namespace BBMusicPlayer
             KeyPreview = true;
 
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            try { if (Icon != null) using (var ic = new Icon(Icon, 32, 32)) _brandBmp = ic.ToBitmap(); } catch { }
 
             BuildLayout();
             BuildTrackContextMenu();
@@ -73,6 +89,7 @@ namespace BBMusicPlayer
 
             _volumeCtrl.Value = _settings.Volume;
             _volPct.Text = ((int)Math.Round(_settings.Volume * 100)) + "%";
+            UpdateVolumeIcon();
             UpdateOrderButtonText();
             RefreshSidebarPlaylists();
             RefreshPlaylistView();
@@ -85,20 +102,96 @@ namespace BBMusicPlayer
             _uiTimer.Start();
         }
 
-        private void BuildLayout()
+        private static int S(float px) { return Dpi.Px(px); }
+
+        // --- Custom title bar: keep the native frame (snap, shadow, resize, animations) but drop the OS caption ---
+        private const int WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084;
+        private const int HTCLIENT = 1, HTCAPTION = 2, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        protected override void OnHandleCreated(EventArgs e)
         {
-            // --- 1. Top Header Bar (dark MenuStrip + Search box) ---
-            var headerBar = new Panel
+            base.OnHandleCreated(e);
+            const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
             {
-                Dock = DockStyle.Top,
-                Height = 40,
-                BackColor = UiPalette.BgSurface,
-                Padding = new Padding(8, 6, 12, 6),
-            };
-            headerBar.Paint += (s, e) =>
+                // rgrc[0] is the first RECT of NCCALCSIZE_PARAMS: left, top, right, bottom
+                int origLeft = System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 0);
+                int origTop = System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 4);
+                base.WndProc(ref m);
+                int newLeft = System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 0);
+                // Normal: client starts at the window top (no caption). Maximized: inset by the frame so nothing hangs off-screen.
+                int top = WindowState == FormWindowState.Maximized ? origTop + (newLeft - origLeft) : origTop;
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 4, top);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WM_NCHITTEST)
+            {
+                base.WndProc(ref m);
+                if ((int)m.Result != HTCLIENT || _header == null) return;
+                long lp = m.LParam.ToInt64();
+                var pt = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                if (WindowState != FormWindowState.Maximized && pt.Y < S(5))
+                {
+                    int corner = S(12);
+                    m.Result = (IntPtr)(pt.X < corner ? HTTOPLEFT : pt.X >= ClientSize.Width - corner ? HTTOPRIGHT : HTTOP);
+                }
+                else if (pt.Y < _header.Height)
+                {
+                    m.Result = (IntPtr)HTCAPTION;
+                }
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        private static void BorderLine(Control c, bool top, bool bottom, bool right)
+        {
+            c.Paint += (s, e) =>
             {
                 using (var p = new Pen(UiPalette.Border))
-                    e.Graphics.DrawLine(p, 0, headerBar.Height - 1, headerBar.Width, headerBar.Height - 1);
+                {
+                    if (top) e.Graphics.DrawLine(p, 0, 0, c.Width, 0);
+                    if (bottom) e.Graphics.DrawLine(p, 0, c.Height - 1, c.Width, c.Height - 1);
+                    if (right) e.Graphics.DrawLine(p, c.Width - 1, 0, c.Width - 1, c.Height);
+                }
+            };
+        }
+
+        private void BuildLayout()
+        {
+            // --- 1. Header: brand, menus, search ---
+            var header = new DragPanel { Dock = DockStyle.Top, Height = S(54), BackColor = UiPalette.BgHeader, Padding = new Padding(0, 0, 0, 1) };
+            _header = header;
+            BorderLine(header, false, true, false);
+
+            var brand = new DragPanel { Dock = DockStyle.Left, Width = S(200), BackColor = UiPalette.BgHeader };
+            brand.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                int icon = S(26);
+                int x = S(18);
+                if (_brandBmp != null)
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(_brandBmp, new Rectangle(x, (brand.Height - icon) / 2, icon, icon));
+                    x += icon + S(10);
+                }
+                if (brand.Width < S(120)) return; // compact header: icon only
+                const string a = "BarkBark";
+                const string b = "Music";
+                var flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+                int aw = TextRenderer.MeasureText(g, a, _brandFont, Size.Empty, flags).Width;
+                TextRenderer.DrawText(g, a, _brandFont, new Rectangle(x, 0, aw + S(2), brand.Height), UiPalette.TextHeading, flags);
+                TextRenderer.DrawText(g, b, _brandFont, new Rectangle(x + aw + S(5), 0, S(80), brand.Height), UiPalette.AccentBright, flags);
             };
 
             var menu = new MenuStrip
@@ -106,307 +199,296 @@ namespace BBMusicPlayer
                 Dock = DockStyle.Left,
                 LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow,
                 AutoSize = false,
-                Width = 420,
                 CanOverflow = false,
-                BackColor = UiPalette.BgSurface,
+                BackColor = UiPalette.BgHeader,
                 ForeColor = UiPalette.TextPrimary,
                 Renderer = Theme.Current.MenuRenderer(),
-                Padding = new Padding(0, 2, 0, 0),
+                Padding = new Padding(0),
+                Font = new Font("Segoe UI", 9.25f),
             };
             foreach (var item in BuildMenuItems())
             {
-                item.ForeColor = UiPalette.TextPrimary;
-                item.Padding = new Padding(6, 2, 6, 2);
+                item.ForeColor = UiPalette.TextSecondary;
+                item.Padding = new Padding(S(7), S(3), S(7), S(3));
                 menu.Items.Add(item);
             }
+            int menuW = menu.Padding.Horizontal + S(16);
+            foreach (ToolStripItem item in menu.Items)
+                menuW += item.GetPreferredSize(Size.Empty).Width + item.Margin.Horizontal;
+            menu.Width = menuW;
 
-            var searchWrap = new Panel
+            var searchWrap = new DragPanel
             {
                 Dock = DockStyle.Right,
-                Width = 240,
-                BackColor = UiPalette.BgWindow,
-                Padding = new Padding(8, 4, 8, 4),
+                Width = S(320),
+                BackColor = UiPalette.BgHeader,
+                Padding = new Padding(S(8), S(10), S(14), S(10)),
             };
-            searchWrap.Paint += (s, e) =>
+            _searchField.Dock = DockStyle.Fill;
+            _searchField.Placeholder = "Search title, artist, album   Ctrl+F";
+            searchWrap.Controls.Add(_searchField);
+
+            // Window caption buttons (the OS title bar is removed; this header is the title bar)
+            var captionPanel = new Panel { Dock = DockStyle.Right, BackColor = UiPalette.BgHeader };
+            _capClose = new CaptionButton(CaptionKind.Close) { Dock = DockStyle.Right };
+            _capMax = new CaptionButton(CaptionKind.Maximize) { Dock = DockStyle.Right };
+            _capMin = new CaptionButton(CaptionKind.Minimize) { Dock = DockStyle.Right };
+            _capClose.Click += (s, e) => Close();
+            _capMax.Click += (s, e) => WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+            _capMin.Click += (s, e) => WindowState = FormWindowState.Minimized;
+            captionPanel.Controls.Add(_capMin);
+            captionPanel.Controls.Add(_capMax);
+            captionPanel.Controls.Add(_capClose);
+            captionPanel.Width = _capMin.Width + _capMax.Width + _capClose.Width;
+            Resize += (s, e) => _capMax.Maximized = WindowState == FormWindowState.Maximized;
+
+            // Docking runs from the last-added control, so add right-most items before their left neighbours
+            header.Controls.Add(searchWrap);
+            header.Controls.Add(captionPanel);
+            header.Controls.Add(menu);
+            header.Controls.Add(brand);
+            header.Resize += (s, e) =>
             {
-                using (var p = new Pen(UiPalette.Border))
-                    e.Graphics.DrawRectangle(p, 0, 0, searchWrap.Width - 1, searchWrap.Height - 1);
-            };
-            _searchBox.Dock = DockStyle.Fill;
-            _searchBox.BorderStyle = BorderStyle.None;
-            _searchBox.BackColor = UiPalette.BgWindow;
-            _searchBox.ForeColor = UiPalette.TextHeading;
-            _searchBox.Font = new Font("Segoe UI", 9f);
-            var searchHint = new Label
-            {
-                Text = "Search library (Ctrl+F)",
-                Dock = DockStyle.Fill,
-                ForeColor = UiPalette.TextMuted,
-                BackColor = UiPalette.BgWindow,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Cursor = Cursors.IBeam,
-            };
-            searchHint.Click += (s, e) => { searchHint.Visible = false; _searchBox.Focus(); };
-            _searchBox.GotFocus += (s, e) => { searchHint.Visible = false; };
-            _searchBox.LostFocus += (s, e) => { searchHint.Visible = string.IsNullOrEmpty(_searchBox.Text); };
-            _searchBox.TextChanged += (s, e) => { searchHint.Visible = string.IsNullOrEmpty(_searchBox.Text) && !_searchBox.Focused; };
-            searchWrap.Controls.Add(_searchBox);
-            searchWrap.Controls.Add(searchHint);
-            searchHint.BringToFront();
-
-            _statusBanner.Dock = DockStyle.Fill;
-            _statusBanner.ForeColor = UiPalette.TextMuted;
-            _statusBanner.TextAlign = ContentAlignment.MiddleCenter;
-            _statusBanner.AutoEllipsis = true;
-            _statusBanner.Text = "";
-
-            headerBar.Controls.Add(_statusBanner);
-            headerBar.Controls.Add(searchWrap);
-            headerBar.Controls.Add(menu);
-
-            // --- 2. Bottom Pinned Player Dock (88px) ---
-            var bottomDock = new Panel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 88,
-                BackColor = UiPalette.BgSurface,
-            };
-            bottomDock.Paint += (s, e) =>
-            {
-                using (var p = new Pen(UiPalette.Border))
-                    e.Graphics.DrawLine(p, 0, 0, bottomDock.Width, 0);
+                int fixedW = menu.Width + captionPanel.Width + S(8);
+                bool compact = header.ClientSize.Width - fixedW - S(200) < S(220);
+                int brandW = compact ? S(62) : S(200);
+                if (brand.Width != brandW) { brand.Width = brandW; brand.Invalidate(); }
+                int free = header.ClientSize.Width - brandW - fixedW;
+                searchWrap.Width = Math.Max(S(150), Math.Min(S(320), free));
             };
 
-            // Seek bar row at top of dock
-            var seekRow = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 22,
-                BackColor = UiPalette.BgSurface,
-                Padding = new Padding(10, 4, 10, 0),
-            };
-            _timeLeft.Dock = DockStyle.Left;
-            _timeLeft.Width = 48;
-            _timeLeft.Text = "0:00";
-            _timeLeft.ForeColor = UiPalette.TextMuted;
-            _timeLeft.Font = new Font("Segoe UI", 8f);
-            _timeLeft.TextAlign = ContentAlignment.MiddleRight;
+            // --- 2. Bottom player dock ---
+            _bottomDock.Dock = DockStyle.Bottom;
+            _bottomDock.Height = S(100);
+            _bottomDock.BackColor = UiPalette.BgDock;
+            BorderLine(_bottomDock, true, false, false);
 
-            _timeRight.Dock = DockStyle.Right;
-            _timeRight.Width = 48;
-            _timeRight.Text = "0:00";
-            _timeRight.ForeColor = UiPalette.TextMuted;
-            _timeRight.Font = new Font("Segoe UI", 8f);
-            _timeRight.TextAlign = ContentAlignment.MiddleLeft;
-
-            _seekBar.Dock = DockStyle.Fill;
-            seekRow.Controls.Add(_seekBar);
-            seekRow.Controls.Add(_timeLeft);
-            seekRow.Controls.Add(_timeRight);
-
-            // 3-column controls row below seek bar
-            var controlsGrid = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 3,
-                RowCount = 1,
-                BackColor = UiPalette.BgSurface,
-                Padding = new Padding(14, 4, 14, 8),
-            };
-            controlsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
-            controlsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
-            controlsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
-            controlsGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-            // Left: Now Playing info
-            var nowBox = new Panel { Dock = DockStyle.Fill, BackColor = UiPalette.BgSurface };
-            _nowTitle.Dock = DockStyle.Top;
-            _nowTitle.Height = 24;
             _nowTitle.Text = "Ready to play";
-            _nowTitle.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+            _nowTitle.Font = new Font("Segoe UI Semibold", 10.5f);
             _nowTitle.ForeColor = UiPalette.TextHeading;
+            _nowTitle.BackColor = UiPalette.BgDock;
             _nowTitle.AutoEllipsis = true;
+            _nowTitle.UseMnemonic = false;
             _nowTitle.TextAlign = ContentAlignment.BottomLeft;
 
-            _nowSub.Dock = DockStyle.Top;
-            _nowSub.Height = 20;
             _nowSub.Text = "Add music or drop files anywhere";
-            _nowSub.Font = new Font("Segoe UI", 8.5f);
+            _nowSub.Font = new Font("Segoe UI", 8.75f);
             _nowSub.ForeColor = UiPalette.TextMuted;
+            _nowSub.BackColor = UiPalette.BgDock;
             _nowSub.AutoEllipsis = true;
+            _nowSub.UseMnemonic = false;
             _nowSub.TextAlign = ContentAlignment.TopLeft;
 
-            nowBox.Controls.Add(_nowSub);
-            nowBox.Controls.Add(_nowTitle);
-
-            // Center: Pinned Transport buttons
-            var centerWrap = new Panel { Dock = DockStyle.Fill, BackColor = UiPalette.BgSurface };
-            var transportFlow = new FlowLayoutPanel
+            foreach (var t in new[] { _timeLeft, _timeRight })
             {
-                AutoSize = true,
-                WrapContents = false,
-                BackColor = UiPalette.BgSurface,
-            };
-            _orderBtn.AutoSize = true;
-            _orderBtn.MinimumSize = new Size(64, 28);
-            _orderBtn.FlatStyle = FlatStyle.Flat;
-            _orderBtn.BackColor = UiPalette.BgSurfaceAlt;
-            _orderBtn.ForeColor = UiPalette.TextMuted;
-            _orderBtn.Font = new Font("Segoe UI", 8f);
-            _orderBtn.FlatAppearance.BorderColor = UiPalette.Border;
-            _orderBtn.Margin = new Padding(0, 8, 8, 0);
-            _orderBtn.Cursor = Cursors.Hand;
-            _orderBtn.Click += (s, e) => CyclePlaybackOrder();
+                t.Text = "0:00";
+                t.ForeColor = UiPalette.TextMuted;
+                t.BackColor = UiPalette.BgDock;
+                t.Font = new Font("Segoe UI", 8f);
+            }
+            _timeLeft.TextAlign = ContentAlignment.MiddleRight;
+            _timeRight.TextAlign = ContentAlignment.MiddleLeft;
 
-            var prevBtn = MakeIconBtn("\u23EE", "Previous (Ctrl+Left)", () => PlayPrevious());
-            var stopBtn = MakeIconBtn("\u25A0", "Stop", () => StopPlayback());
-            var nextBtn = MakeIconBtn("\u23ED", "Next (Ctrl+Right)", () => PlayNext(false));
-            _playBtn.Margin = new Padding(6, 2, 6, 0);
+            _stopBtn = MakeIconBtn(Glyph.Stop, "Stop", () => StopPlayback());
+            _prevBtn = MakeIconBtn(Glyph.Prev, "Previous (Ctrl+Left)", () => PlayPrevious());
+            _nextBtn = MakeIconBtn(Glyph.Next, "Next (Ctrl+Right)", () => PlayNext(false));
+            _stopBtn.GlyphScale = 0.42f;
             _playBtn.Click += (s, e) => { if (_engine.IsActive) TogglePause(); else PlayOrResume(); };
 
-            transportFlow.Controls.Add(_orderBtn);
-            transportFlow.Controls.Add(prevBtn);
-            transportFlow.Controls.Add(_playBtn);
-            transportFlow.Controls.Add(nextBtn);
-            transportFlow.Controls.Add(stopBtn);
-            centerWrap.Controls.Add(transportFlow);
-            centerWrap.Resize += (s, e) =>
-            {
-                transportFlow.Location = new Point(
-                    Math.Max(0, (centerWrap.Width - transportFlow.Width) / 2),
-                    Math.Max(0, (centerWrap.Height - transportFlow.Height) / 2));
-            };
+            _orderBtn.Size = new Size(S(36), S(36));
+            _orderBtn.GlyphScale = 0.48f;
+            _orderBtn.Click += (s, e) => CyclePlaybackOrder();
 
-            // Right: ReplayGain pill + Volume slider
-            var rightWrap = new Panel { Dock = DockStyle.Fill, BackColor = UiPalette.BgSurface };
-            var rightFlow = new FlowLayoutPanel
-            {
-                AutoSize = true,
-                WrapContents = false,
-                BackColor = UiPalette.BgSurface,
-            };
-            _rgPillBtn.AutoSize = true;
-            _rgPillBtn.Height = 26;
-            _rgPillBtn.FlatStyle = FlatStyle.Flat;
-            _rgPillBtn.BackColor = UiPalette.BgSurfaceAlt;
-            _rgPillBtn.ForeColor = UiPalette.AccentBright;
-            _rgPillBtn.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
-            _rgPillBtn.FlatAppearance.BorderColor = UiPalette.Border;
-            _rgPillBtn.Margin = new Padding(0, 10, 10, 0);
-            _rgPillBtn.Cursor = Cursors.Hand;
+            _rgPillBtn.Glyph = Glyph.None;
+            _rgPillBtn.ToolTipText = "ReplayGain settings & scanner";
             _rgPillBtn.Click += (s, e) => OpenReplayGainDialog();
+            _rgPillBtn.SizeChanged += (s, e) => LayoutDock();
 
-            _volumeCtrl.Margin = new Padding(0, 11, 4, 0);
-            _volPct.AutoSize = true;
+            _volIcon.Size = new Size(S(30), S(30));
+            _volIcon.Interactive = false;
+            _volIcon.Cursor = Cursors.Default;
+            _volIcon.GlyphScale = 0.56f;
+
             _volPct.ForeColor = UiPalette.TextMuted;
+            _volPct.BackColor = UiPalette.BgDock;
             _volPct.Font = new Font("Segoe UI", 8f);
-            _volPct.Margin = new Padding(0, 15, 0, 0);
+            _volPct.TextAlign = ContentAlignment.MiddleLeft;
 
-            rightFlow.Controls.Add(_rgPillBtn);
-            rightFlow.Controls.Add(_volumeCtrl);
-            rightFlow.Controls.Add(_volPct);
-            rightWrap.Controls.Add(rightFlow);
-            rightWrap.Resize += (s, e) =>
+            _bottomDock.Controls.AddRange(new Control[]
             {
-                rightFlow.Location = new Point(
-                    Math.Max(0, rightWrap.Width - rightFlow.Width),
-                    Math.Max(0, (rightWrap.Height - rightFlow.Height) / 2));
-            };
+                _nowArt, _nowTitle, _nowSub,
+                _stopBtn, _prevBtn, _playBtn, _nextBtn, _orderBtn,
+                _timeLeft, _seekBar, _timeRight,
+                _rgPillBtn, _volIcon, _volumeCtrl, _volPct,
+            });
+            _bottomDock.Resize += (s, e) => LayoutDock();
 
-            controlsGrid.Controls.Add(nowBox, 0, 0);
-            controlsGrid.Controls.Add(centerWrap, 1, 0);
-            controlsGrid.Controls.Add(rightWrap, 2, 0);
+            // --- 3. Left sidebar: playlists + track card ---
+            var sidebar = new Panel { Dock = DockStyle.Left, Width = S(244), BackColor = UiPalette.BgSidebar };
+            BorderLine(sidebar, false, false, true);
 
-            bottomDock.Controls.Add(controlsGrid);
-            bottomDock.Controls.Add(seekRow);
-
-            // --- 3. Left Sidebar (Playlists + Track Info) ---
-            var sidebar = new Panel
-            {
-                Dock = DockStyle.Left,
-                Width = 216,
-                BackColor = UiPalette.BgSidebar,
-            };
-            sidebar.Paint += (s, e) =>
-            {
-                using (var p = new Pen(UiPalette.Border))
-                    e.Graphics.DrawLine(p, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
-            };
-
-            var sideHeader = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 36,
-                BackColor = UiPalette.BgSidebar,
-                Padding = new Padding(12, 8, 10, 4),
-            };
+            var sideHeader = new Panel { Dock = DockStyle.Top, Height = S(48), BackColor = UiPalette.BgSidebar };
             var plTitle = new Label
             {
                 Text = "PLAYLISTS",
-                Dock = DockStyle.Left,
-                Width = 90,
+                AutoSize = false,
                 ForeColor = UiPalette.TextMuted,
-                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                BackColor = UiPalette.BgSidebar,
+                Font = new Font("Segoe UI Semibold", 7.75f),
                 TextAlign = ContentAlignment.MiddleLeft,
             };
-            var newPlBtn = new Button
-            {
-                Text = "+ New",
-                Dock = DockStyle.Right,
-                Width = 68,
-                Padding = Padding.Empty,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = UiPalette.BgSurfaceAlt,
-                ForeColor = UiPalette.TextPrimary,
-                Font = new Font("Segoe UI", 8f),
-                Cursor = Cursors.Hand,
-            };
-            newPlBtn.FlatAppearance.BorderColor = UiPalette.Border;
-            newPlBtn.Click += (s, e) => CreateNewPlaylist();
+            var newPlBtn = MakeIconBtn(Glyph.Plus, "New playlist", () => CreateNewPlaylist());
+            newPlBtn.Size = new Size(S(30), S(30));
+            newPlBtn.GlyphScale = 0.46f;
             sideHeader.Controls.Add(plTitle);
             sideHeader.Controls.Add(newPlBtn);
+            sideHeader.Resize += (s, e) =>
+            {
+                plTitle.SetBounds(S(22), S(14), S(120), S(24));
+                newPlBtn.Location = new Point(sideHeader.Width - newPlBtn.Width - S(14), S(11));
+            };
 
             _trackInfo.Dock = DockStyle.Bottom;
-            _trackInfo.Height = 162;
+            _trackInfo.Height = S(240);
 
             _playlistListPanel.Dock = DockStyle.Fill;
             _playlistListPanel.FlowDirection = FlowDirection.TopDown;
             _playlistListPanel.WrapContents = false;
             _playlistListPanel.AutoScroll = true;
             _playlistListPanel.BackColor = UiPalette.BgSidebar;
-            _playlistListPanel.Padding = new Padding(8, 4, 8, 4);
+            _playlistListPanel.Padding = new Padding(S(10), 0, S(10), S(6));
+            _playlistListPanel.Resize += (s, e) => FitSidebarRows();
 
             sidebar.Controls.Add(_playlistListPanel);
             sidebar.Controls.Add(sideHeader);
             sidebar.Controls.Add(_trackInfo);
 
-            // --- 4. Main Content (Collapsible Spectrum + VirtualPlaylistView) ---
-            var mainArea = new Panel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = UiPalette.BgWindow,
-            };
+            // --- 4. Main area: playlist hero (with spectrum) + track table ---
+            var mainArea = new Panel { Dock = DockStyle.Fill, BackColor = UiPalette.BgWindow };
 
-            _spectrumHost.Dock = DockStyle.Top;
-            _spectrumHost.Height = 86;
-            _spectrumHost.BackColor = UiPalette.BgWindow;
-            _spectrumHost.Paint += (s, e) =>
-            {
-                using (var p = new Pen(UiPalette.Border))
-                    e.Graphics.DrawLine(p, 0, _spectrumHost.Height - 1, _spectrumHost.Width, _spectrumHost.Height - 1);
-            };
-            _spectrum.Dock = DockStyle.Fill;
-            _spectrumHost.Controls.Add(_spectrum);
+            _hero.Dock = DockStyle.Top;
+            _hero.Height = S(122);
+            _spectrum.Dock = DockStyle.Right;
+            _statusBanner.AutoSize = false;
+            _statusBanner.BackColor = Color.Transparent;
+            _statusBanner.ForeColor = UiPalette.AccentBright;
+            _statusBanner.Font = new Font("Segoe UI", 8.5f);
+            _statusBanner.AutoEllipsis = true;
+            _statusBanner.UseMnemonic = false;
+            _statusBanner.TextAlign = ContentAlignment.MiddleLeft;
+            _statusBanner.Text = "";
+            _hero.Controls.Add(_spectrum);
+            _hero.Controls.Add(_statusBanner);
+            _hero.Resize += (s, e) => LayoutHero();
 
             _playlistView.Dock = DockStyle.Fill;
             mainArea.Controls.Add(_playlistView);
-            mainArea.Controls.Add(_spectrumHost);
+            mainArea.Controls.Add(_hero);
 
-            // Add in proper Dock order: Fill first, then Left, Bottom, Top
+            // Dock order: Fill first, then Left, Bottom, Top
             Controls.Add(mainArea);
             Controls.Add(sidebar);
-            Controls.Add(bottomDock);
-            Controls.Add(headerBar);
+            Controls.Add(_bottomDock);
+            Controls.Add(header);
+        }
+
+        private void LayoutHero()
+        {
+            int w = _hero.ClientSize.Width;
+            _spectrum.Width = Math.Max(S(220), (int)(w * 0.46));
+            int textRight = _spectrum.Visible ? w - _spectrum.Width - S(8) : w - S(16);
+            _hero.TextRight = textRight;
+            _statusBanner.SetBounds(S(24), S(96), Math.Max(S(40), textRight - S(24)), S(20));
+            _hero.Invalidate();
+        }
+
+        private void LayoutDock()
+        {
+            int w = _bottomDock.ClientSize.Width;
+            int h = _bottomDock.ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
+            bool narrow = w < S(1000);
+
+            // Right column (volume + ReplayGain), laid out right-to-left
+            int rx = w - S(18);
+            _volPct.Visible = !narrow;
+            if (!narrow)
+            {
+                _volPct.SetBounds(rx - S(36), (h - S(20)) / 2, S(36), S(20));
+                rx -= S(36) + S(2);
+            }
+            _volumeCtrl.Size = new Size(narrow ? S(86) : S(112), S(24));
+            _volumeCtrl.Location = new Point(rx - _volumeCtrl.Width, (h - _volumeCtrl.Height) / 2);
+            rx = _volumeCtrl.Left;
+            _volIcon.Location = new Point(rx - _volIcon.Width, (h - _volIcon.Height) / 2);
+            rx = _volIcon.Left - S(12);
+            _rgPillBtn.Location = new Point(rx - _rgPillBtn.Width, (h - _rgPillBtn.Height) / 2);
+            int rightW = w - _rgPillBtn.Left;
+
+            // Center column (transport + seek), centered in the dock
+            int centerW = Math.Max(S(250), Math.Min(S(640), w - 2 * (rightW + S(20))));
+            int centerX = (w - centerW) / 2;
+            int rowY = S(8);
+            int play = _playBtn.Height;
+            int btn = _prevBtn.Height;
+            int gap = S(10);
+            int midX = w / 2;
+            int by = rowY + (play - btn) / 2;
+            _playBtn.Location = new Point(midX - _playBtn.Width / 2, rowY);
+            _prevBtn.Location = new Point(_playBtn.Left - gap - btn, by);
+            _nextBtn.Location = new Point(_playBtn.Right + gap, by);
+            _stopBtn.Location = new Point(_prevBtn.Left - gap - btn, by);
+            _orderBtn.Location = new Point(_nextBtn.Right + gap, by);
+
+            int seekY = rowY + play + S(6);
+            int timeW = S(44);
+            int seekH = S(20);
+            _timeLeft.SetBounds(centerX, seekY, timeW, seekH);
+            _timeRight.SetBounds(centerX + centerW - timeW, seekY, timeW, seekH);
+            _seekBar.SetBounds(centerX + timeW, seekY + (seekH - _seekBar.Height) / 2, Math.Max(S(40), centerW - timeW * 2), _seekBar.Height);
+
+            // Left column (art + now playing)
+            int art = S(58);
+            _nowArt.SetBounds(S(18), (h - art) / 2, art, art);
+            int textX = _nowArt.Right + S(12);
+            int textW = Math.Max(S(40), Math.Min(centerX, _stopBtn.Left) - S(16) - textX);
+            _nowTitle.SetBounds(textX, h / 2 - S(23), textW, S(23));
+            _nowSub.SetBounds(textX, h / 2 + S(1), textW, S(20));
+        }
+
+        private void FitSidebarRows()
+        {
+            int w = Math.Max(S(60), _playlistListPanel.ClientSize.Width - _playlistListPanel.Padding.Horizontal);
+            foreach (Control c in _playlistListPanel.Controls) c.Width = w;
+        }
+
+        private void UpdateVolumeIcon()
+        {
+            float v = _settings.Volume;
+            _volIcon.Glyph = v <= 0.001f ? Glyph.VolumeOff : (v < 0.5f ? Glyph.VolumeLow : Glyph.VolumeHigh);
+        }
+
+        private void UpdateHero()
+        {
+            var pl = ActivePlaylist;
+            _hero.Title = pl.Name;
+            long totalMs = 0;
+            foreach (var t in pl.Tracks) totalMs += Math.Max(0L, t.DurationMs);
+            string stats = pl.Tracks.Count == 1 ? "1 track" : pl.Tracks.Count + " tracks";
+            if (totalMs > 0) stats += "  \u00B7  " + FormatLongDuration(totalMs);
+            if (!string.IsNullOrWhiteSpace(_searchQuery))
+                stats += "  \u00B7  " + _visibleTracks.Count + (_visibleTracks.Count == 1 ? " match" : " matches") + " for \u201C" + _searchQuery + "\u201D";
+            _hero.Subtitle = stats;
+        }
+
+        private static string FormatLongDuration(long ms)
+        {
+            long totalSec = ms / 1000;
+            long hours = totalSec / 3600;
+            long mins = (totalSec % 3600) / 60;
+            if (hours > 0) return hours + " hr " + mins + " min";
+            if (mins > 0) return mins + " min";
+            return totalSec + " sec";
         }
 
         private ToolStripItem[] BuildMenuItems()
@@ -428,7 +510,7 @@ namespace BBMusicPlayer
 
             var mView = new ToolStripMenuItem("View");
             var toggleSpec = new ToolStripMenuItem("Show Spectrum Visualizer") { Checked = true, CheckOnClick = true };
-            toggleSpec.CheckedChanged += (s, e) => { _spectrumHost.Visible = toggleSpec.Checked; };
+            toggleSpec.CheckedChanged += (s, e) => { _spectrum.Visible = toggleSpec.Checked; LayoutHero(); };
             mView.DropDownItems.Add(toggleSpec);
 
             var mPlayback = new ToolStripMenuItem("Playback");
@@ -490,6 +572,7 @@ namespace BBMusicPlayer
             {
                 _settings.Volume = v;
                 _volPct.Text = ((int)Math.Round(v * 100)) + "%";
+                UpdateVolumeIcon();
                 UpdateGainAndStatus();
             };
 
@@ -552,7 +635,7 @@ namespace BBMusicPlayer
 
         private void OnUiTick(object sender, EventArgs e)
         {
-            if (_spectrumHost.Visible)
+            if (_spectrum.Visible)
                 _spectrum.UpdateFromEngine(_engine);
 
             if (_playingTrack != null && _engine.IsActive)
@@ -582,23 +665,13 @@ namespace BBMusicPlayer
                 var pl = _playlists[i];
                 bool active = (i == _activePlaylistIdx);
 
-                var row = new Button
+                var row = new SidebarItem
                 {
-                    Text = string.Format("{0}  ({1})", pl.Name, pl.Tracks.Count),
-                    Width = 192,
-                    Height = 32,
-                    TextAlign = ContentAlignment.MiddleLeft,
-                    FlatStyle = FlatStyle.Flat,
-                    Margin = new Padding(0, 1, 0, 2),
-                    Padding = new Padding(8, 0, 6, 0),
-                    BackColor = active ? UiPalette.BgSelected : Color.Transparent,
-                    ForeColor = active ? UiPalette.TextHeading : UiPalette.TextPrimary,
-                    Font = new Font("Segoe UI", 9f, active ? FontStyle.Bold : FontStyle.Regular),
-                    Cursor = Cursors.Hand,
+                    Text = pl.Name,
+                    Count = pl.Tracks.Count,
+                    Selected = active,
+                    Margin = new Padding(0, 0, 0, S(1)),
                 };
-                row.FlatAppearance.BorderSize = active ? 1 : 0;
-                row.FlatAppearance.BorderColor = UiPalette.Accent;
-                row.FlatAppearance.MouseOverBackColor = active ? UiPalette.BgSelected : UiPalette.BgHover;
                 row.Click += (s, e) =>
                 {
                     _activePlaylistIdx = idx;
@@ -614,6 +687,7 @@ namespace BBMusicPlayer
             }
 
             _playlistListPanel.ResumeLayout();
+            FitSidebarRows();
         }
 
         private void ShowPlaylistMenu(int playlistIdx, Control anchor, Point pt)
@@ -698,6 +772,7 @@ namespace BBMusicPlayer
                 {
                     _playlists[idx].Name = tb.Text.Trim();
                     RefreshSidebarPlaylists();
+                    UpdateHero();
                     AppStore.SavePlaylists(_playlists);
                 }
             }
@@ -722,6 +797,7 @@ namespace BBMusicPlayer
             _playlistView.SetTracks(_visibleTracks, _playingTrack != null ? _playingTrack.Id : null);
             var sel = _playlistView.SelectedTrack ?? _playingTrack ?? (_visibleTracks.Count > 0 ? _visibleTracks[0] : null);
             _trackInfo.SetTrack(sel);
+            UpdateHero();
         }
 
         private void CyclePlaybackOrder()
@@ -737,15 +813,15 @@ namespace BBMusicPlayer
         {
             switch (_settings.Order)
             {
-                case PlaybackOrder.RepeatPlaylist: _orderBtn.Text = "Repeat All"; break;
-                case PlaybackOrder.RepeatTrack: _orderBtn.Text = "Repeat 1"; break;
-                case PlaybackOrder.Random: _orderBtn.Text = "Random"; break;
-                case PlaybackOrder.ShuffleTracks: _orderBtn.Text = "Shuffle"; break;
-                case PlaybackOrder.ShuffleAlbums: _orderBtn.Text = "Shuffle Alb"; break;
-                default: _orderBtn.Text = "In Order"; break;
+                case PlaybackOrder.RepeatPlaylist: _orderName = "Repeat all"; _orderBtn.Glyph = Glyph.Repeat; break;
+                case PlaybackOrder.RepeatTrack: _orderName = "Repeat one"; _orderBtn.Glyph = Glyph.RepeatOne; break;
+                case PlaybackOrder.Random: _orderName = "Random"; _orderBtn.Glyph = Glyph.Random; break;
+                case PlaybackOrder.ShuffleTracks: _orderName = "Shuffle tracks"; _orderBtn.Glyph = Glyph.Shuffle; break;
+                case PlaybackOrder.ShuffleAlbums: _orderName = "Shuffle albums"; _orderBtn.Glyph = Glyph.ShuffleAlbums; break;
+                default: _orderName = "In order"; _orderBtn.Glyph = Glyph.InOrder; break;
             }
-            bool active = _settings.Order != PlaybackOrder.Default;
-            _orderBtn.ForeColor = active ? UiPalette.AccentBright : UiPalette.TextMuted;
+            _orderBtn.Active = _settings.Order != PlaybackOrder.Default;
+            _orderBtn.ToolTipText = "Order: " + _orderName + " (click to change)";
         }
 
         private void PlayVisibleIndex(int visibleIdx)
@@ -793,11 +869,13 @@ namespace BBMusicPlayer
         {
             if (tr == null)
             {
+                _nowArt.SetTrack(null);
                 _nowTitle.Text = "Ready to play";
                 _nowSub.Text = "Add music or drop files anywhere";
                 Text = App.Name;
                 return;
             }
+            _nowArt.SetTrack(tr);
             _nowTitle.Text = tr.DisplayTitle;
             var subParts = new List<string>();
             if (!string.IsNullOrWhiteSpace(tr.Artist)) subParts.Add(tr.Artist);
@@ -807,7 +885,7 @@ namespace BBMusicPlayer
             _nowSub.Text = subParts.Count > 0 ? string.Join(" \u2022 ", subParts) : tr.FilePath;
 
             string prefix = string.IsNullOrWhiteSpace(tr.Artist) ? tr.DisplayTitle : (tr.Artist + " - " + tr.DisplayTitle);
-            Text = prefix + "  —  " + App.Name;
+            Text = prefix + "  \u2014  " + App.Name;
         }
 
         private void PlayOrResume()
@@ -1278,27 +1356,10 @@ namespace BBMusicPlayer
             try { BeginInvoke(action); } catch { }
         }
 
-        private static Button MakeIconBtn(string glyph, string tooltip, Action onClick)
+        private static IconButton MakeIconBtn(Glyph glyph, string tooltip, Action onClick)
         {
-            var b = new Button
-            {
-                Text = glyph,
-                Size = new Size(32, 32),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.Transparent,
-                ForeColor = UiPalette.TextPrimary,
-                Font = new Font("Segoe UI Symbol", 11f),
-                Margin = new Padding(2, 7, 2, 0),
-                Padding = Padding.Empty,
-                Cursor = Cursors.Hand,
-                TabStop = false,
-            };
-            b.FlatAppearance.BorderSize = 0;
-            b.FlatAppearance.MouseOverBackColor = UiPalette.BgHover;
-            b.FlatAppearance.MouseDownBackColor = UiPalette.BgSelected;
+            var b = new IconButton { Glyph = glyph, ToolTipText = tooltip };
             b.Click += (s, e) => onClick();
-            var tt = new ToolTip();
-            tt.SetToolTip(b, tooltip);
             return b;
         }
 
@@ -1324,6 +1385,8 @@ namespace BBMusicPlayer
                 _uiTimer.Dispose();
                 _engine.Dispose();
                 _trackMenu.Dispose();
+                _brandFont.Dispose();
+                if (_brandBmp != null) _brandBmp.Dispose();
             }
             base.Dispose(disposing);
         }
