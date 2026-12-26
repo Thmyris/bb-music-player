@@ -26,11 +26,19 @@ A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 
 <table>
   <tr>
     <td align="center" width="50%"><img src="docs/screenshots/modern-sidebar.png" alt="Modern Sidebar layout"><br><b>Modern Sidebar (Windows)</b></td>
-    <td align="center" width="50%"><img src="docs/screenshots/replaygain.png" alt="ReplayGain Settings and scanner"><br><b>ReplayGain 2.0 &amp; Scanner</b></td>
+    <td align="center" width="50%"><img src="docs/screenshots/replaygain.png" alt="ReplayGain Settings and scanner"><br><b>ReplayGain 2.0 &amp; Scanner (Windows)</b></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="docs/screenshots/pause-delay.png" alt="Pause after track dialog"><br><b>Pause After Track</b></td>
-    <td align="center" width="50%"><img src="docs/screenshots/hotkeys.png" alt="Global Hotkeys dialog"><br><b>Global Hotkeys (Keyboard &amp; Mouse)</b></td>
+    <td align="center" width="50%"><img src="docs/screenshots/pause-delay.png" alt="Pause after track dialog"><br><b>Pause After Track (Windows)</b></td>
+    <td align="center" width="50%"><img src="docs/screenshots/hotkeys.png" alt="Global Hotkeys dialog"><br><b>Global Hotkeys (Windows)</b></td>
+  </tr>
+</table>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshots/android-player.png" width="240" alt="Android Player screen playing Midnight Drive"><br><b>Android Player (Playing)</b></td>
+    <td align="center" width="33%"><img src="docs/screenshots/android-library.png" width="240" alt="Android Library screen with ReplayGain tags"><br><b>Android Library</b></td>
+    <td align="center" width="33%"><img src="docs/screenshots/android-settings.png" width="240" alt="Android Settings screen with sync, ReplayGain, and Pause after track"><br><b>Android Settings</b></td>
   </tr>
 </table>
 
