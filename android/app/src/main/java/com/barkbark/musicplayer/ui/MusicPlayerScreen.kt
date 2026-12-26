@@ -5,11 +5,17 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,7 +75,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -82,6 +94,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.barkbark.musicplayer.MusicPlayerApp
+import com.barkbark.musicplayer.covers.CoverArtStore
 import com.barkbark.musicplayer.data.MusicFolderManager
 import com.barkbark.musicplayer.model.LibrarySnapshot
 import com.barkbark.musicplayer.model.PlayerSettings
@@ -109,6 +122,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class Tab(val label: String) {
@@ -131,6 +145,7 @@ fun BarkBarkMusicRoot(
     val playback by controller.state.collectAsStateWithLifecycle()
     val liveRg by app.liveReplayGain.collectAsStateWithLifecycle()
     val liveDelay by app.liveTrackDelay.collectAsStateWithLifecycle()
+    val coverRevision by app.coverArtStore.revision.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedPlaylistId by remember { mutableStateOf(LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID) }
@@ -156,6 +171,10 @@ fun BarkBarkMusicRoot(
     var scanJob by remember { mutableStateOf<Job?>(null) }
     var scanStatus by remember { mutableStateOf<String?>(null) }
     var scanFraction by remember { mutableFloatStateOf(0f) }
+
+    var coverJob by remember { mutableStateOf<Job?>(null) }
+    var coverStatus by remember { mutableStateOf<String?>(null) }
+    var coverFraction by remember { mutableFloatStateOf(0f) }
 
     var folderBusy by remember { mutableStateOf(false) }
     var folderStatus by remember { mutableStateOf<String?>(null) }
@@ -319,6 +338,65 @@ fun BarkBarkMusicRoot(
                 scanStatus = "Scan stopped: ${e.message ?: "error"}"
             } finally {
                 scanJob = null
+            }
+        }
+    }
+
+    fun runCoverScrape(forceRescan: Boolean) {
+        if (coverJob?.isActive == true || folderBusy) return
+        val tracks = app.libraryStore.current.tracks
+        if (tracks.isEmpty()) {
+            coverStatus = "No synced tracks to fetch covers for."
+            return
+        }
+        coverFraction = 0f
+        coverStatus = "Searching for album covers\u2026"
+        coverJob = scope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    app.coverArtStore.scrapeLibrary(
+                        context = app,
+                        tracks = tracks,
+                        forceRescan = forceRescan,
+                        onProgress = { p ->
+                            val frac = if (p.total > 0) p.completed.toFloat() / p.total else 1f
+                            val msg = if (p.currentLabel.isNotBlank()) {
+                                "Fetching ${p.completed + 1}/${p.total}: ${p.currentLabel}"
+                            } else {
+                                "Finishing\u2026"
+                            }
+                            scope.launch(Dispatchers.Main.immediate) {
+                                coverFraction = frac
+                                coverStatus = msg
+                            }
+                        },
+                    )
+                }
+                val parts = buildList {
+                    add("${res.fetched} fetched")
+                    if (res.skippedCached > 0) add("${res.skippedCached} cached")
+                    if (res.skippedEmbedded > 0) add("${res.skippedEmbedded} embedded")
+                    if (res.notFound > 0) add("${res.notFound} not found")
+                }.joinToString(", ")
+                coverStatus = "Done: $parts."
+            } catch (_: CancellationException) {
+                coverStatus = "Cover fetch cancelled."
+            } catch (e: Exception) {
+                coverStatus = "Cover fetch stopped: ${e.message ?: "error"}"
+            } finally {
+                coverJob = null
+            }
+        }
+    }
+
+    fun runClearCoverCache() {
+        if (coverJob?.isActive == true) return
+        scope.launch {
+            val stats = withContext(Dispatchers.IO) { app.coverArtStore.clearCache() }
+            coverStatus = if (stats.fileCount > 0) {
+                "Cleared ${stats.fileCount} cached cover(s) (${formatBytes(stats.totalBytes)})."
+            } else {
+                "Cover cache is already empty."
             }
         }
     }
@@ -595,6 +673,9 @@ fun BarkBarkMusicRoot(
             when (Tab.entries[selectedTab]) {
                 Tab.PLAYER -> PlayerTab(
                     playback = playback,
+                    currentTrack = playback.currentTrackId?.let { library.trackById[it] },
+                    coverArtStore = app.coverArtStore,
+                    coverRevision = coverRevision,
                     settings = settings,
                     liveRg = liveRg,
                     liveDelay = liveDelay,
@@ -663,6 +744,10 @@ fun BarkBarkMusicRoot(
                     syncStatus = syncStatus,
                     scanBusy = scanJob?.isActive == true,
                     scanStatus = scanStatus,
+                    coverBusy = coverJob?.isActive == true,
+                    coverFraction = coverFraction,
+                    coverStatus = coverStatus,
+                    coverRevision = coverRevision,
                     folderBusy = folderBusy,
                     folderFraction = folderFraction,
                     folderStatus = folderStatus,
@@ -670,6 +755,9 @@ fun BarkBarkMusicRoot(
                     onSyncNow = ::runSync,
                     onScanDevice = ::runDeviceReplayGainScan,
                     onCancelScan = { scanJob?.cancel() },
+                    onScrapeCovers = ::runCoverScrape,
+                    onCancelCoverScrape = { coverJob?.cancel() },
+                    onClearCoverCache = ::runClearCoverCache,
                     onRequestBluetoothPermission = onRequestBluetoothPermission,
                 )
             }
@@ -1052,6 +1140,9 @@ private fun PlaylistNameDialog(
 @Composable
 private fun PlayerTab(
     playback: PlaybackUiState,
+    currentTrack: Track?,
+    coverArtStore: CoverArtStore,
+    coverRevision: Int,
     settings: PlayerSettings,
     liveRg: ReplayGainCalculator.AppliedGain,
     liveDelay: TrackDelayState,
@@ -1075,6 +1166,32 @@ private fun PlayerTab(
 ) {
     var draggingSeek by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableFloatStateOf(0f) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val swipeOffsetX = remember { Animatable(0f) }
+    val swipeThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val maxDragPx = remember(density) { with(density) { 160.dp.toPx() } }
+
+    var coverBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(currentTrack?.id, settings.scrapeAlbumCovers, coverRevision) {
+        val track = currentTrack
+        if (track == null) {
+            coverBitmap = null
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            coverArtStore.getOrFetchCover(
+                context = context,
+                track = track,
+                allowInternet = settings.scrapeAlbumCovers,
+            )
+        }
+        coverBitmap = loaded?.asImageBitmap()
+    }
+
+    val hasCurrentTrack = !playback.currentTrackId.isNullOrBlank()
+    val swipeEnabled = settings.swipeArtworkToSkip && hasCurrentTrack
 
     Column(
         modifier = Modifier
@@ -1092,25 +1209,124 @@ private fun PlayerTab(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
         ) {
-            // Artwork placeholder card
+            // Artwork card with optional horizontal swipe to skip prev/next
             Box(
                 modifier = Modifier
-                    .size(192.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(BarkBarkColors.Surface)
-                    .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(20.dp)),
+                    .fillMaxWidth()
+                    .height(196.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = AppIcons.MusicNote,
-                    contentDescription = null,
-                    tint = BarkBarkColors.Accent,
-                    modifier = Modifier.size(84.dp),
-                )
+                if (swipeEnabled && abs(swipeOffsetX.value) > 8f) {
+                    val progress = (abs(swipeOffsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
+                    val draggingLeft = swipeOffsetX.value < 0f
+                    Box(
+                        modifier = Modifier
+                            .size(192.dp)
+                            .align(Alignment.Center),
+                    ) {
+                        Icon(
+                            imageVector = if (draggingLeft) AppIcons.SkipNext else AppIcons.SkipPrevious,
+                            contentDescription = null,
+                            tint = BarkBarkColors.Accent.copy(alpha = 0.25f + 0.75f * progress),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .align(if (draggingLeft) Alignment.CenterEnd else Alignment.CenterStart)
+                                .padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(192.dp)
+                        .graphicsLayer {
+                            translationX = if (swipeEnabled) swipeOffsetX.value else 0f
+                            rotationZ = if (swipeEnabled) (swipeOffsetX.value / maxDragPx) * 6f else 0f
+                            alpha = if (swipeEnabled) {
+                                1f - (abs(swipeOffsetX.value) / (maxDragPx * 2.5f)).coerceIn(0f, 0.35f)
+                            } else {
+                                1f
+                            }
+                        }
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(BarkBarkColors.Surface)
+                        .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(20.dp))
+                        .then(
+                            if (swipeEnabled) {
+                                Modifier.pointerInput(playback.currentTrackId, settings.swipeArtworkToSkip) {
+                                    detectHorizontalDragGestures(
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val next = (swipeOffsetX.value + dragAmount).coerceIn(-maxDragPx, maxDragPx)
+                                            scope.launch { swipeOffsetX.snapTo(next) }
+                                        },
+                                        onDragEnd = {
+                                            val offset = swipeOffsetX.value
+                                            scope.launch {
+                                                when {
+                                                    offset <= -swipeThresholdPx -> {
+                                                        swipeOffsetX.animateTo(-maxDragPx * 0.9f, tween(90))
+                                                        onSkipNext()
+                                                        swipeOffsetX.snapTo(maxDragPx * 0.6f)
+                                                        swipeOffsetX.animateTo(
+                                                            0f,
+                                                            spring(stiffness = Spring.StiffnessMediumLow),
+                                                        )
+                                                    }
+                                                    offset >= swipeThresholdPx -> {
+                                                        swipeOffsetX.animateTo(maxDragPx * 0.9f, tween(90))
+                                                        onSkipPrevious()
+                                                        swipeOffsetX.snapTo(-maxDragPx * 0.6f)
+                                                        swipeOffsetX.animateTo(
+                                                            0f,
+                                                            spring(stiffness = Spring.StiffnessMediumLow),
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        swipeOffsetX.animateTo(
+                                                            0f,
+                                                            spring(stiffness = Spring.StiffnessMedium),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            scope.launch {
+                                                swipeOffsetX.animateTo(
+                                                    0f,
+                                                    spring(stiffness = Spring.StiffnessMedium),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val art = coverBitmap
+                    if (art != null) {
+                        Image(
+                            bitmap = art,
+                            contentDescription = "Album cover",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = AppIcons.MusicNote,
+                            contentDescription = null,
+                            tint = BarkBarkColors.Accent,
+                            modifier = Modifier.size(84.dp),
+                        )
+                    }
+                }
             }
 
             // Track info + Jarvis Delete button (left) & Star button (right)
-            val hasCurrentTrack = !playback.currentTrackId.isNullOrBlank()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1695,6 +1911,10 @@ private fun SettingsTab(
     syncStatus: String?,
     scanBusy: Boolean,
     scanStatus: String?,
+    coverBusy: Boolean,
+    coverFraction: Float,
+    coverStatus: String?,
+    coverRevision: Int,
     folderBusy: Boolean,
     folderFraction: Float,
     folderStatus: String?,
@@ -1702,6 +1922,9 @@ private fun SettingsTab(
     onSyncNow: () -> Unit,
     onScanDevice: (Boolean) -> Unit,
     onCancelScan: () -> Unit,
+    onScrapeCovers: (Boolean) -> Unit,
+    onCancelCoverScrape: () -> Unit,
+    onClearCoverCache: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2152,6 +2375,97 @@ private fun SettingsTab(
                 onPlayNow = { app.onPlayNowTrackDelay?.invoke() },
                 onCancelWait = { app.onCancelTrackDelay?.invoke() },
             )
+        }
+
+        // 2c. Album Covers (collapsible)
+        var coversExpanded by remember { mutableStateOf(false) }
+        val coverStats = remember(coverRevision, coverBusy) { app.coverArtStore.getCacheStats() }
+        val coversSummary = buildList {
+            if (settings.swipeArtworkToSkip) add("Swipe on")
+            if (settings.scrapeAlbumCovers) add("Web on") else add("Web off")
+        }.joinToString(" \u2022 ")
+        CollapsibleSettingsCard(
+            title = "Album Covers",
+            summary = coversSummary,
+            expanded = coversExpanded,
+            onToggle = { coversExpanded = !coversExpanded },
+        ) {
+            SwitchRow(
+                label = "Swipe album cover to change track",
+                checked = settings.swipeArtworkToSkip,
+                onCheckedChange = { on ->
+                    app.settingsStore.update { it.copy(swipeArtworkToSkip = on) }
+                },
+            )
+            SwitchRow(
+                label = "Scrape album covers from the internet",
+                checked = settings.scrapeAlbumCovers,
+                onCheckedChange = { on ->
+                    app.settingsStore.update { it.copy(scrapeAlbumCovers = on) }
+                },
+            )
+            Text(
+                text = "Uses embedded file artwork first. When enabled, missing covers are looked up via iTunes Search and MusicBrainz Cover Art Archive (no API key) and cached privately inside the app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = BarkBarkColors.TextMuted,
+            )
+            Surface(
+                color = BarkBarkColors.Background,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(12.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Cached covers: ${coverStats.fileCount} (${formatBytes(coverStats.totalBytes)})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BarkBarkColors.TextPrimary,
+                    )
+                    if (coverBusy) {
+                        LinearProgressIndicator(
+                            progress = { coverFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = BarkBarkColors.Accent,
+                        )
+                        OutlinedButton(
+                            onClick = onCancelCoverScrape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Cancel Fetch") }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = { onScrapeCovers(false) },
+                                enabled = library.tracks.isNotEmpty() && !folderBusy,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                            ) { Text("Fetch Missing") }
+                            OutlinedButton(
+                                onClick = { onScrapeCovers(true) },
+                                enabled = library.tracks.isNotEmpty() && !folderBusy,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Rescrape All") }
+                        }
+                        if (coverStats.fileCount > 0) {
+                            TextButton(
+                                onClick = onClearCoverCache,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text("Clear cached covers", color = BarkBarkColors.TextMuted)
+                            }
+                        }
+                    }
+                    coverStatus?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+                    }
+                }
+            }
         }
 
         // 3. Bluetooth Auto-Play

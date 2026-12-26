@@ -2,6 +2,11 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v0.25)
+
+- **Android — Swipe album cover to change track:** added an option (enabled by default in **Settings → Album Covers**) to swipe the album cover left or right on the **Player** tab to skip to the next or previous track with smooth slide feedback.
+- **Android — Scrape album covers from the internet:** added a collapsible **Album Covers** section in **Settings** with a toggle to look up missing album covers online (iTunes Search with MusicBrainz Cover Art Archive fallback, no API key), embedded-art priority, private app caching, **Fetch Missing** / **Rescrape All** buttons with progress and cancel, and **Clear cached covers**.
+
 ## v0.25 (2026-12-27)
 
 - **Windows — Cleaner status bar readout:** removed sample rate (`Hz`) and channel count (`stereo`/`mono`) from the bottom-left status bar so it shows codec, bitrate, and playback time cleanly.

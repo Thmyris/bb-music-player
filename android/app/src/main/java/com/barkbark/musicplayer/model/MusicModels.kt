@@ -164,6 +164,8 @@ data class PlayerSettings(
     val trackDelay: TrackDelaySettings = TrackDelaySettings(),
     val musicFolderUri: String = "",
     val lastStarPlaylistId: String = DEFAULT_FAVS_PLAYLIST_ID,
+    val swipeArtworkToSkip: Boolean = true,
+    val scrapeAlbumCovers: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_FAVS_PLAYLIST_ID = "user_favs"

@@ -49,6 +49,8 @@ class SettingsStore(context: Context) {
         musicFolderUri = prefs.getString(KEY_MUSIC_FOLDER_URI, "") ?: "",
         lastStarPlaylistId = (prefs.getString(KEY_LAST_STAR_PLAYLIST_ID, PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID) ?: "")
             .ifBlank { PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID },
+        swipeArtworkToSkip = prefs.getBoolean(KEY_SWIPE_ARTWORK, true),
+        scrapeAlbumCovers = prefs.getBoolean(KEY_SCRAPE_COVERS, false),
     )
 
     fun update(transform: (PlayerSettings) -> PlayerSettings) {
@@ -80,6 +82,8 @@ class SettingsStore(context: Context) {
                 KEY_LAST_STAR_PLAYLIST_ID,
                 next.lastStarPlaylistId.trim().ifBlank { PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID },
             )
+            putBoolean(KEY_SWIPE_ARTWORK, next.swipeArtworkToSkip)
+            putBoolean(KEY_SCRAPE_COVERS, next.scrapeAlbumCovers)
         }
     }
 
@@ -125,5 +129,7 @@ class SettingsStore(context: Context) {
         private const val KEY_TD_RANDOM_ENABLED = "td_random_enabled"
         private const val KEY_TD_RANDOM_MIN = "td_random_min"
         private const val KEY_TD_RANDOM_MAX = "td_random_max"
+        private const val KEY_SWIPE_ARTWORK = "swipe_artwork_to_skip"
+        private const val KEY_SCRAPE_COVERS = "scrape_album_covers"
     }
 }

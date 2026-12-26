@@ -1,6 +1,7 @@
 package com.barkbark.musicplayer
 
 import android.app.Application
+import com.barkbark.musicplayer.covers.CoverArtStore
 import com.barkbark.musicplayer.data.LibraryStore
 import com.barkbark.musicplayer.data.MusicFolderManager
 import com.barkbark.musicplayer.data.MusicStorageBackend
@@ -21,6 +22,9 @@ class MusicPlayerApp : Application() {
         private set
 
     lateinit var libraryStore: LibraryStore
+        private set
+
+    lateinit var coverArtStore: CoverArtStore
         private set
 
     lateinit var updateManager: UpdateManager
@@ -61,6 +65,7 @@ class MusicPlayerApp : Application() {
         super.onCreate()
         settingsStore = SettingsStore(this)
         libraryStore = LibraryStore(filesDir) { currentMusicStorage() }
+        coverArtStore = CoverArtStore(filesDir)
         runCatching {
             MusicFolderManager.recoverInterruptedMove(
                 context = this,
