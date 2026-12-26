@@ -881,13 +881,14 @@ namespace BBMusicPlayer
             rx = _volumeCtrl.Left - S(2);
             _volIcon.Location = new Point(rx - _volIcon.Width, (h - _volIcon.Height) / 2);
             rx = _volIcon.Left - S(10);
-            _rgPillBtn.Location = new Point(rx - _rgPillBtn.Width, (h - _rgPillBtn.Height) / 2);
-            _delayPillBtn.Visible = !compact;
-            int pillsLeft = _rgPillBtn.Left;
-            if (_delayPillBtn.Visible)
+            _delayPillBtn.Visible = true;
+            _delayPillBtn.Location = new Point(rx - _delayPillBtn.Width, (h - _delayPillBtn.Height) / 2);
+            _rgPillBtn.Visible = !compact;
+            int pillsLeft = _delayPillBtn.Left;
+            if (_rgPillBtn.Visible)
             {
-                _delayPillBtn.Location = new Point(_rgPillBtn.Left - S(6) - _delayPillBtn.Width, (h - _delayPillBtn.Height) / 2);
-                pillsLeft = _delayPillBtn.Left;
+                _rgPillBtn.Location = new Point(_delayPillBtn.Left - S(6) - _rgPillBtn.Width, (h - _rgPillBtn.Height) / 2);
+                pillsLeft = _rgPillBtn.Left;
             }
             int rightW = w - pillsLeft;
 

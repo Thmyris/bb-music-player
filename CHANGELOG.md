@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Delay button always visible in Modern Sidebar:** swapped the bottom-dock priority so the **Pause after track** (`Delay`) pill stays visible right next to the volume control even on narrower windows, with the ReplayGain pill beside it when space allows (and always accessible via `Options → ReplayGain Settings & Scanner...`).
+
 - **Fixed taskbar named-pipe handshake deadlock:** switched the control pipe server to full-duplex async I/O with a non-blocking per-client write queue so clients that send `hello` before reading the initial snapshot never stall or time out.
 
 - **Mouse Back / Forward while hovering over the app:** clicking mouse Back (`Mouse4`) or Forward (`Mouse5`) while hovering over any part of the player window switches to the previous or next track—even if the window isn't focused or global hotkeys are turned off. Any global hotkey bound to those buttons still takes priority without double-firing.
