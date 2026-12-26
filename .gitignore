@@ -14,3 +14,4 @@ GEMINI.md
 # Local data / temp
 *.tmp
 __pycache__/
+tests/out/
