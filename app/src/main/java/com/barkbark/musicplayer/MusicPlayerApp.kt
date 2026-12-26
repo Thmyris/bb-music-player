@@ -5,6 +5,7 @@ import com.barkbark.musicplayer.data.LibraryStore
 import com.barkbark.musicplayer.data.MusicFolderManager
 import com.barkbark.musicplayer.data.MusicStorageBackend
 import com.barkbark.musicplayer.data.SettingsStore
+import com.barkbark.musicplayer.model.TrackDelayState
 import com.barkbark.musicplayer.replaygain.ReplayGainCalculator
 import com.barkbark.musicplayer.sync.SyncWorker
 import com.barkbark.update.UpdateConfig
@@ -35,6 +36,19 @@ class MusicPlayerApp : Application() {
 
     fun updateLiveReplayGain(applied: ReplayGainCalculator.AppliedGain) {
         _liveReplayGain.value = applied
+    }
+
+    private val _liveTrackDelay = MutableStateFlow(TrackDelayState())
+    val liveTrackDelay: StateFlow<TrackDelayState> = _liveTrackDelay.asStateFlow()
+
+    @Volatile
+    var onCancelTrackDelay: (() -> Unit)? = null
+
+    @Volatile
+    var onPlayNowTrackDelay: (() -> Unit)? = null
+
+    fun updateLiveTrackDelay(state: TrackDelayState) {
+        _liveTrackDelay.value = state
     }
 
     fun currentMusicStorage(): MusicStorageBackend =

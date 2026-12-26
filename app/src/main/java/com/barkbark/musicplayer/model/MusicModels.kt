@@ -2,6 +2,8 @@ package com.barkbark.musicplayer.model
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.max
+import kotlin.random.Random
 
 enum class ReplayGainMode(val label: String) {
     OFF("Off"),
@@ -70,6 +72,85 @@ data class ReplayGainSettings(
     val scanAlbumGain: Boolean = false,
 )
 
+data class TrackDelaySettings(
+    val enabled: Boolean = false,
+    val delaySeconds: Int = 180,
+    val randomEnabled: Boolean = false,
+    val randomMinSeconds: Int = 60,
+    val randomMaxSeconds: Int = 180,
+) {
+    fun normalized(): TrackDelaySettings {
+        val d = clampSeconds(delaySeconds)
+        var mn = clampSeconds(randomMinSeconds)
+        var mx = clampSeconds(randomMaxSeconds)
+        if (mn > mx) {
+            val tmp = mn
+            mn = mx
+            mx = tmp
+        }
+        return copy(
+            delaySeconds = d,
+            randomMinSeconds = mn,
+            randomMaxSeconds = mx,
+        )
+    }
+
+    fun pickDelaySeconds(rng: Random = Random.Default): Int {
+        val n = normalized()
+        if (!n.enabled) return 0
+        if (!n.randomEnabled) return n.delaySeconds
+        if (n.randomMaxSeconds <= n.randomMinSeconds) return n.randomMinSeconds
+        return rng.nextInt(n.randomMinSeconds, n.randomMaxSeconds + 1)
+    }
+
+    fun summary(): String {
+        val n = normalized()
+        return when {
+            !n.enabled -> "Off"
+            n.randomEnabled -> "Random ${formatSeconds(n.randomMinSeconds)} \u2013 ${formatSeconds(n.randomMaxSeconds)}"
+            else -> "${formatSeconds(n.delaySeconds)} between tracks"
+        }
+    }
+
+    fun shortLabel(): String {
+        val n = normalized()
+        return when {
+            !n.enabled -> "Delay: Off"
+            n.randomEnabled -> "Delay: ${formatSeconds(n.randomMinSeconds)}\u2013${formatSeconds(n.randomMaxSeconds)}"
+            else -> "Delay: ${formatSeconds(n.delaySeconds)}"
+        }
+    }
+
+    companion object {
+        const val MAX_SECONDS = 3600
+        val PRESET_SECONDS = listOf(15, 180, 600, 900)
+
+        fun clampSeconds(value: Int): Int = value.coerceIn(0, MAX_SECONDS)
+
+        fun formatSeconds(seconds: Int): String {
+            val s = max(0, seconds)
+            if (s < 60) return "${s}s"
+            val m = s / 60
+            val rest = s % 60
+            return if (rest > 0) "${m}m ${rest}s" else "${m}m"
+        }
+
+        fun formatCountdown(remainingSeconds: Int): String {
+            val s = max(0, remainingSeconds)
+            val h = s / 3600
+            val m = (s % 3600) / 60
+            val sec = s % 60
+            return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+        }
+    }
+}
+
+data class TrackDelayState(
+    val active: Boolean = false,
+    val remainingSeconds: Int = 0,
+    val totalSeconds: Int = 0,
+)
+
 data class PlayerSettings(
     val serverUrl: String = "",
     val syncToken: String = "",
@@ -80,6 +161,7 @@ data class PlayerSettings(
     val bluetoothDeviceFilter: String = "",
     val appVolume: Float = 1.0f,
     val replayGain: ReplayGainSettings = ReplayGainSettings(),
+    val trackDelay: TrackDelaySettings = TrackDelaySettings(),
     val musicFolderUri: String = "",
     val lastStarPlaylistId: String = DEFAULT_FAVS_PLAYLIST_ID,
 ) {

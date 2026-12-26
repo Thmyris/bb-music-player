@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
@@ -24,6 +25,7 @@ import com.barkbark.musicplayer.MainActivity
 import com.barkbark.musicplayer.MusicPlayerApp
 import com.barkbark.musicplayer.R
 import com.barkbark.musicplayer.model.LibrarySnapshot
+import com.barkbark.musicplayer.model.TrackDelayState
 import com.barkbark.musicplayer.replaygain.ReplayGainAudioProcessor
 import com.barkbark.musicplayer.replaygain.ReplayGainCalculator
 import com.google.common.collect.ImmutableList
@@ -31,9 +33,13 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.ceil
 
 /**
  * Background playback service powering:
@@ -50,6 +56,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var replayGainProcessor: ReplayGainAudioProcessor
     private var mediaLibrarySession: MediaLibrarySession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var trackDelayJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -87,13 +94,30 @@ class PlaybackService : MediaLibraryService() {
             Player.REPEAT_MODE_OFF,
             Player.REPEAT_MODE_ALL,
         )
+        player.pauseAtEndOfMediaItems = settings.trackDelay.enabled
+
+        app.onCancelTrackDelay = { cancelTrackDelay() }
+        app.onPlayNowTrackDelay = { playPendingTrackNow() }
 
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 mediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let {
                     app.settingsStore.lastTrackId = it
                 }
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+                ) {
+                    cancelTrackDelay()
+                }
                 applyReplayGainForCurrentTrack()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) {
+                    cancelTrackDelay()
+                } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    handleEndOfMediaItemPause()
+                }
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -129,10 +153,14 @@ class PlaybackService : MediaLibraryService() {
             .setSessionActivity(openAppIntent)
             .build()
 
-        // Reactively apply settings changes (volume slider + ReplayGain settings)
+        // Reactively apply settings changes (volume slider, ReplayGain, and pause-after-track)
         serviceScope.launch {
             app.settingsStore.settings.collect { next ->
                 player.volume = ReplayGainCalculator.perceptualVolume(next.appVolume)
+                player.pauseAtEndOfMediaItems = next.trackDelay.enabled
+                if (!next.trackDelay.enabled && trackDelayJob?.isActive == true) {
+                    cancelTrackDelay()
+                }
                 applyReplayGainForCurrentTrack()
             }
         }
@@ -215,7 +243,59 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun handleEndOfMediaItemPause() {
+        val td = app.settingsStore.current.trackDelay
+        if (!td.enabled || player.currentMediaItem == null || player.playbackState == Player.STATE_ENDED) {
+            cancelTrackDelay()
+            return
+        }
+        val waitSec = td.pickDelaySeconds()
+        if (waitSec <= 0) {
+            cancelTrackDelay()
+            player.play()
+            return
+        }
+        trackDelayJob?.cancel()
+        val endMs = SystemClock.elapsedRealtime() + waitSec * 1000L
+        app.updateLiveTrackDelay(TrackDelayState(active = true, remainingSeconds = waitSec, totalSeconds = waitSec))
+        trackDelayJob = serviceScope.launch {
+            while (isActive) {
+                val remMs = endMs - SystemClock.elapsedRealtime()
+                if (remMs <= 0L) {
+                    app.updateLiveTrackDelay(TrackDelayState())
+                    trackDelayJob = null
+                    player.play()
+                    return@launch
+                }
+                val remSec = ceil(remMs / 1000.0).toInt().coerceAtLeast(1)
+                app.updateLiveTrackDelay(
+                    TrackDelayState(active = true, remainingSeconds = remSec, totalSeconds = waitSec),
+                )
+                delay(250L)
+            }
+        }
+    }
+
+    private fun cancelTrackDelay() {
+        trackDelayJob?.cancel()
+        trackDelayJob = null
+        if (app.liveTrackDelay.value.active) {
+            app.updateLiveTrackDelay(TrackDelayState())
+        }
+    }
+
+    private fun playPendingTrackNow() {
+        if (trackDelayJob?.isActive != true) return
+        cancelTrackDelay()
+        if (player.currentMediaItem != null) {
+            player.play()
+        }
+    }
+
     override fun onDestroy() {
+        cancelTrackDelay()
+        app.onCancelTrackDelay = null
+        app.onPlayNowTrackDelay = null
         serviceScope.cancel()
         mediaLibrarySession?.release()
         mediaLibrarySession = null

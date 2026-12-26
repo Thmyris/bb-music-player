@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import com.barkbark.musicplayer.model.PlayerSettings
 import com.barkbark.musicplayer.model.ReplayGainMode
 import com.barkbark.musicplayer.model.ReplayGainSettings
+import com.barkbark.musicplayer.model.TrackDelaySettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,13 +39,22 @@ class SettingsStore(context: Context) {
             preventClipping = prefs.getBoolean(KEY_RG_PREVENT_CLIPPING, true),
             scanAlbumGain = prefs.getBoolean(KEY_RG_SCAN_ALBUM_GAIN, false),
         ),
+        trackDelay = TrackDelaySettings(
+            enabled = prefs.getBoolean(KEY_TD_ENABLED, false),
+            delaySeconds = prefs.getInt(KEY_TD_DELAY_SEC, 180),
+            randomEnabled = prefs.getBoolean(KEY_TD_RANDOM_ENABLED, false),
+            randomMinSeconds = prefs.getInt(KEY_TD_RANDOM_MIN, 60),
+            randomMaxSeconds = prefs.getInt(KEY_TD_RANDOM_MAX, 180),
+        ).normalized(),
         musicFolderUri = prefs.getString(KEY_MUSIC_FOLDER_URI, "") ?: "",
         lastStarPlaylistId = (prefs.getString(KEY_LAST_STAR_PLAYLIST_ID, PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID) ?: "")
             .ifBlank { PlayerSettings.DEFAULT_FAVS_PLAYLIST_ID },
     )
 
     fun update(transform: (PlayerSettings) -> PlayerSettings) {
-        val next = transform(_settings.value)
+        val raw = transform(_settings.value)
+        val td = raw.trackDelay.normalized()
+        val next = raw.copy(trackDelay = td)
         _settings.value = next
         prefs.edit {
             putString(KEY_SERVER_URL, next.serverUrl.trim())
@@ -60,6 +70,11 @@ class SettingsStore(context: Context) {
             putFloat(KEY_RG_PREAMP_WITHOUT, next.replayGain.preampWithoutRgDb.coerceIn(-15f, 15f))
             putBoolean(KEY_RG_PREVENT_CLIPPING, next.replayGain.preventClipping)
             putBoolean(KEY_RG_SCAN_ALBUM_GAIN, next.replayGain.scanAlbumGain)
+            putBoolean(KEY_TD_ENABLED, td.enabled)
+            putInt(KEY_TD_DELAY_SEC, td.delaySeconds)
+            putBoolean(KEY_TD_RANDOM_ENABLED, td.randomEnabled)
+            putInt(KEY_TD_RANDOM_MIN, td.randomMinSeconds)
+            putInt(KEY_TD_RANDOM_MAX, td.randomMaxSeconds)
             putString(KEY_MUSIC_FOLDER_URI, next.musicFolderUri.trim())
             putString(
                 KEY_LAST_STAR_PLAYLIST_ID,
@@ -105,5 +120,10 @@ class SettingsStore(context: Context) {
         private const val KEY_MUSIC_FOLDER_URI = "music_folder_uri"
         private const val KEY_RG_SCAN_ALBUM_GAIN = "rg_scan_album_gain"
         private const val KEY_LAST_STAR_PLAYLIST_ID = "last_star_playlist_id"
+        private const val KEY_TD_ENABLED = "td_enabled"
+        private const val KEY_TD_DELAY_SEC = "td_delay_sec"
+        private const val KEY_TD_RANDOM_ENABLED = "td_random_enabled"
+        private const val KEY_TD_RANDOM_MIN = "td_random_min"
+        private const val KEY_TD_RANDOM_MAX = "td_random_max"
     }
 }

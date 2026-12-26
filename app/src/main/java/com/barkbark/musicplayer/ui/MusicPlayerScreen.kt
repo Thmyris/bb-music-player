@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -73,6 +74,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,6 +88,8 @@ import com.barkbark.musicplayer.model.PlayerSettings
 import com.barkbark.musicplayer.model.Playlist
 import com.barkbark.musicplayer.model.ReplayGainMode
 import com.barkbark.musicplayer.model.Track
+import com.barkbark.musicplayer.model.TrackDelaySettings
+import com.barkbark.musicplayer.model.TrackDelayState
 import com.barkbark.musicplayer.playback.PlaybackUiState
 import com.barkbark.musicplayer.playback.PlayerControllerHolder
 import com.barkbark.musicplayer.replaygain.AndroidReplayGainScanner
@@ -126,6 +130,7 @@ fun BarkBarkMusicRoot(
     val library by app.libraryStore.library.collectAsStateWithLifecycle()
     val playback by controller.state.collectAsStateWithLifecycle()
     val liveRg by app.liveReplayGain.collectAsStateWithLifecycle()
+    val liveDelay by app.liveTrackDelay.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedPlaylistId by remember { mutableStateOf(LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID) }
@@ -133,6 +138,7 @@ fun BarkBarkMusicRoot(
     var renamingPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var creatingPlaylistForTrackId by remember { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showDelayDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(library) {
         val validSpecial = selectedPlaylistId == LibrarySnapshot.ALL_TRACKS_PLAYLIST_ID ||
@@ -488,6 +494,17 @@ fun BarkBarkMusicRoot(
         )
     }
 
+    if (showDelayDialog) {
+        TrackDelayDialog(
+            settings = settings.trackDelay,
+            liveDelay = liveDelay,
+            onUpdate = { next -> app.settingsStore.update { it.copy(trackDelay = next) } },
+            onPlayNow = { app.onPlayNowTrackDelay?.invoke() ?: controller.togglePlayPause() },
+            onCancelWait = { app.onCancelTrackDelay?.invoke() },
+            onDismiss = { showDelayDialog = false },
+        )
+    }
+
     if (showChangeFolderDialog) {
         val currentBackend = MusicFolderManager.backendFor(context, settings.musicFolderUri)
         val defaultBackend = MusicFolderManager.backendFor(context, "")
@@ -580,6 +597,7 @@ fun BarkBarkMusicRoot(
                     playback = playback,
                     settings = settings,
                     liveRg = liveRg,
+                    liveDelay = liveDelay,
                     trackCount = library.tracks.size,
                     isCurrentStarred = playback.currentTrackId?.let { library.isTrackStarred(it) } == true,
                     deleteStatus = deleteStatus,
@@ -595,6 +613,9 @@ fun BarkBarkMusicRoot(
                             pendingDeleteTrackId = it
                         }
                     },
+                    onOpenDelayDialog = { showDelayDialog = true },
+                    onPlayPendingNow = { app.onPlayNowTrackDelay?.invoke() ?: controller.togglePlayPause() },
+                    onCancelPendingDelay = { app.onCancelTrackDelay?.invoke() },
                     onTogglePlayPause = controller::togglePlayPause,
                     onSkipNext = controller::skipNext,
                     onSkipPrevious = controller::skipPrevious,
@@ -1033,12 +1054,16 @@ private fun PlayerTab(
     playback: PlaybackUiState,
     settings: PlayerSettings,
     liveRg: ReplayGainCalculator.AppliedGain,
+    liveDelay: TrackDelayState,
     trackCount: Int,
     isCurrentStarred: Boolean,
     deleteStatus: String?,
     onTapStar: () -> Unit,
     onLongPressStar: () -> Unit,
     onRequestDeleteFromJarvis: () -> Unit,
+    onOpenDelayDialog: () -> Unit,
+    onPlayPendingNow: () -> Unit,
+    onCancelPendingDelay: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -1155,29 +1180,105 @@ private fun PlayerTab(
                 )
             }
 
-            // Live ReplayGain pill
-            Surface(
-                color = BarkBarkColors.Surface,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.border(1.dp, BarkBarkColors.Border, RoundedCornerShape(999.dp)),
+            // Live ReplayGain & Track Delay pills
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val rgText = if (settings.replayGain.mode == ReplayGainMode.OFF) {
-                    "ReplayGain: Off"
-                } else {
-                    val sign = if (liveRg.effectiveGainDb >= 0f) "+" else ""
-                    val clip = if (liveRg.clippedPrevented) " \u2022 Clip guard" else ""
-                    "RG ${liveRg.sourceLabel}: $sign${String.format(Locale.US, "%.1f", liveRg.effectiveGainDb)} dB$clip"
-                }
-                Text(
-                    text = rgText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (settings.replayGain.mode == ReplayGainMode.OFF) {
-                        BarkBarkColors.TextMuted
+                Surface(
+                    color = BarkBarkColors.Surface,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.border(1.dp, BarkBarkColors.Border, RoundedCornerShape(999.dp)),
+                ) {
+                    val rgText = if (settings.replayGain.mode == ReplayGainMode.OFF) {
+                        "ReplayGain: Off"
                     } else {
-                        BarkBarkColors.Accent
-                    },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                )
+                        val sign = if (liveRg.effectiveGainDb >= 0f) "+" else ""
+                        val clip = if (liveRg.clippedPrevented) " \u2022 Clip guard" else ""
+                        "RG ${liveRg.sourceLabel}: $sign${String.format(Locale.US, "%.1f", liveRg.effectiveGainDb)} dB$clip"
+                    }
+                    Text(
+                        text = rgText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (settings.replayGain.mode == ReplayGainMode.OFF) {
+                            BarkBarkColors.TextMuted
+                        } else {
+                            BarkBarkColors.Accent
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+                Surface(
+                    color = if (liveDelay.active) BarkBarkColors.AccentDim.copy(alpha = 0.7f) else BarkBarkColors.Surface,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .border(
+                            1.dp,
+                            if (liveDelay.active || settings.trackDelay.enabled) BarkBarkColors.Accent else BarkBarkColors.Border,
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onOpenDelayDialog),
+                ) {
+                    val delayText = if (liveDelay.active) {
+                        "Next in ${TrackDelaySettings.formatCountdown(liveDelay.remainingSeconds)}"
+                    } else {
+                        settings.trackDelay.shortLabel()
+                    }
+                    Text(
+                        text = delayText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (liveDelay.active || settings.trackDelay.enabled) {
+                            BarkBarkColors.Accent
+                        } else {
+                            BarkBarkColors.TextMuted
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            if (liveDelay.active) {
+                Surface(
+                    color = BarkBarkColors.Surface,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BarkBarkColors.Accent, RoundedCornerShape(12.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Paused after track",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BarkBarkColors.TextMuted,
+                            )
+                            Text(
+                                text = "Next track in ${TrackDelaySettings.formatCountdown(liveDelay.remainingSeconds)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = BarkBarkColors.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Button(
+                            onClick = onPlayPendingNow,
+                            colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Play Now")
+                        }
+                        OutlinedButton(
+                            onClick = onCancelPendingDelay,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("Stop")
+                        }
+                    }
+                }
             }
 
             if (trackCount == 0) {
@@ -1606,6 +1707,7 @@ private fun SettingsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val library by app.libraryStore.library.collectAsStateWithLifecycle()
+    val liveDelay by app.liveTrackDelay.collectAsStateWithLifecycle()
 
     val currentBackend = remember(settings.musicFolderUri) {
         MusicFolderManager.backendFor(context, settings.musicFolderUri)
@@ -2031,6 +2133,27 @@ private fun SettingsTab(
             }
         }
 
+        // 2b. Pause after track (collapsible)
+        var delayExpanded by remember { mutableStateOf(false) }
+        CollapsibleSettingsCard(
+            title = "Pause after track",
+            summary = if (liveDelay.active) {
+                "Next in ${TrackDelaySettings.formatCountdown(liveDelay.remainingSeconds)}"
+            } else {
+                settings.trackDelay.summary()
+            },
+            expanded = delayExpanded,
+            onToggle = { delayExpanded = !delayExpanded },
+        ) {
+            TrackDelayControls(
+                settings = settings.trackDelay,
+                liveDelay = liveDelay,
+                onUpdate = { next -> app.settingsStore.update { it.copy(trackDelay = next) } },
+                onPlayNow = { app.onPlayNowTrackDelay?.invoke() },
+                onCancelWait = { app.onCancelTrackDelay?.invoke() },
+            )
+        }
+
         // 3. Bluetooth Auto-Play
         SettingsCard("Bluetooth Auto-Play") {
             SwitchRow(
@@ -2216,6 +2339,271 @@ private fun DbSliderRow(
             ),
         )
     }
+}
+
+@Composable
+private fun TrackDelayDialog(
+    settings: TrackDelaySettings,
+    liveDelay: TrackDelayState,
+    onUpdate: (TrackDelaySettings) -> Unit,
+    onPlayNow: () -> Unit,
+    onCancelWait: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BarkBarkColors.Surface,
+        titleContentColor = BarkBarkColors.TextHeading,
+        textContentColor = BarkBarkColors.TextPrimary,
+        title = {
+            Column {
+                Text("Pause after track", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = settings.summary(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (settings.enabled) BarkBarkColors.Accent else BarkBarkColors.TextMuted,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TrackDelayControls(
+                    settings = settings,
+                    liveDelay = liveDelay,
+                    onUpdate = onUpdate,
+                    onPlayNow = onPlayNow,
+                    onCancelWait = onCancelWait,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun TrackDelayControls(
+    settings: TrackDelaySettings,
+    liveDelay: TrackDelayState,
+    onUpdate: (TrackDelaySettings) -> Unit,
+    onPlayNow: () -> Unit,
+    onCancelWait: () -> Unit,
+) {
+    var fixedText by remember(settings.delaySeconds) { mutableStateOf(settings.delaySeconds.toString()) }
+    var minText by remember(settings.randomMinSeconds) { mutableStateOf(settings.randomMinSeconds.toString()) }
+    var maxText by remember(settings.randomMaxSeconds) { mutableStateOf(settings.randomMaxSeconds.toString()) }
+
+    SwitchRow(
+        label = "Pause after each track",
+        checked = settings.enabled,
+        onCheckedChange = { on -> onUpdate(settings.copy(enabled = on)) },
+    )
+
+    if (liveDelay.active) {
+        Surface(
+            color = BarkBarkColors.Background,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, BarkBarkColors.Accent, RoundedCornerShape(10.dp)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Next in ${TrackDelaySettings.formatCountdown(liveDelay.remainingSeconds)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BarkBarkColors.Accent,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = onPlayNow,
+                    colors = ButtonDefaults.buttonColors(containerColor = BarkBarkColors.Accent),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("Play Now") }
+                OutlinedButton(
+                    onClick = onCancelWait,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("Stop") }
+            }
+        }
+    }
+
+    // Fixed delay card
+    Surface(
+        color = BarkBarkColors.Background,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(12.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Fixed delay",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (!settings.randomEnabled) BarkBarkColors.TextHeading else BarkBarkColors.TextMuted,
+            )
+            OutlinedTextField(
+                value = fixedText,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }
+                    fixedText = digits
+                    digits.toIntOrNull()?.let { v ->
+                        onUpdate(settings.copy(delaySeconds = TrackDelaySettings.clampSeconds(v)))
+                    }
+                },
+                enabled = !settings.randomEnabled,
+                singleLine = true,
+                label = { Text("Seconds (0–3600)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TrackDelaySettings.PRESET_SECONDS.forEach { sec ->
+                    val active = settings.delaySeconds == sec && !settings.randomEnabled
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                when {
+                                    active -> BarkBarkColors.Accent
+                                    settings.randomEnabled -> BarkBarkColors.Surface.copy(alpha = 0.5f)
+                                    else -> BarkBarkColors.Surface
+                                },
+                            )
+                            .border(
+                                1.dp,
+                                if (active) BarkBarkColors.Accent else BarkBarkColors.Border,
+                                RoundedCornerShape(999.dp),
+                            )
+                            .then(
+                                if (!settings.randomEnabled) {
+                                    Modifier.clickable {
+                                        fixedText = sec.toString()
+                                        onUpdate(settings.copy(delaySeconds = sec))
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = TrackDelaySettings.formatSeconds(sec),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                active -> Color.White
+                                settings.randomEnabled -> BarkBarkColors.TextMuted.copy(alpha = 0.5f)
+                                else -> BarkBarkColors.TextHeading
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Random delay card
+    Surface(
+        color = BarkBarkColors.Background,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, BarkBarkColors.Border, RoundedCornerShape(12.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Random delay",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BarkBarkColors.TextHeading,
+                    )
+                    Text(
+                        text = "New pick for every track",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BarkBarkColors.TextMuted,
+                    )
+                }
+                Switch(
+                    checked = settings.randomEnabled,
+                    onCheckedChange = { on -> onUpdate(settings.copy(randomEnabled = on)) },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = minText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }
+                        minText = digits
+                        val mn = digits.toIntOrNull() ?: return@OutlinedTextField
+                        val mx = maxText.toIntOrNull() ?: settings.randomMaxSeconds
+                        if (mn <= mx) {
+                            onUpdate(settings.copy(randomMinSeconds = TrackDelaySettings.clampSeconds(mn)))
+                        }
+                    },
+                    enabled = settings.randomEnabled,
+                    singleLine = true,
+                    label = { Text("Min (s)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                Text("to", style = MaterialTheme.typography.bodySmall, color = BarkBarkColors.TextMuted)
+                OutlinedTextField(
+                    value = maxText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }
+                        maxText = digits
+                        val mx = digits.toIntOrNull() ?: return@OutlinedTextField
+                        val mn = minText.toIntOrNull() ?: settings.randomMinSeconds
+                        if (mx >= mn) {
+                            onUpdate(settings.copy(randomMaxSeconds = TrackDelaySettings.clampSeconds(mx)))
+                        }
+                    },
+                    enabled = settings.randomEnabled,
+                    singleLine = true,
+                    label = { Text("Max (s)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    Text(
+        text = "Changes save automatically.",
+        style = MaterialTheme.typography.bodySmall,
+        color = BarkBarkColors.TextMuted,
+    )
 }
 
 private fun formatDuration(ms: Long): String {
