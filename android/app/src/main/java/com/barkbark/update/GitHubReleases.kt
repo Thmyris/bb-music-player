@@ -26,6 +26,7 @@ class GitHubReleases(
     private val apkName: String,
     private val userAgent: String,
     private val token: String? = null,
+    private val fallbackApkNames: List<String> = emptyList(),
 ) {
     /** [url]: public download URL; [apiUrl]: API asset URL used for authenticated private downloads. */
     class Asset(val url: String, val size: Long, val apiUrl: String = "")
@@ -39,6 +40,7 @@ class GitHubReleases(
         getJson("/repos/$repo/releases/latest") as? JSONObject
             ?: throw Failure("GitHub's answer has no release in it."),
         apkName,
+        fallbackApkNames,
     )
 
     /** Published releases newer than [current], newest first: (tag, notes). */
@@ -166,16 +168,17 @@ class GitHubReleases(
     companion object {
         const val BAD_TOKEN = "GitHub didn't accept the token. Check it, or make a new one."
 
-        fun parseRelease(json: JSONObject, apkName: String): Release {
+        fun parseRelease(json: JSONObject, apkName: String, fallbackApkNames: List<String> = emptyList()): Release {
             val tag = json.optString("tag_name")
             if (versionTuple(tag) == null) throw Failure("GitHub's answer names no release version.")
             val assets = json.optJSONArray("assets") ?: JSONArray()
-            val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
-                .firstOrNull {
-                    it.optString("name") == apkName &&
-                        (it.optString("browser_download_url").isNotEmpty() || it.optString("url").isNotEmpty())
-                }
-                ?.let { Asset(it.optString("browser_download_url"), it.optLong("size"), it.optString("url")) }
+            val items = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+                .filter { it.optString("browser_download_url").isNotEmpty() || it.optString("url").isNotEmpty() }
+            val candidates = listOf(apkName) + fallbackApkNames
+            val chosen = candidates.firstNotNullOfOrNull { name ->
+                items.firstOrNull { it.optString("name") == name }
+            }
+            val apk = chosen?.let { Asset(it.optString("browser_download_url"), it.optLong("size"), it.optString("url")) }
             return Release(tag, json.optString("body").trim(), json.optString("html_url"), apk)
         }
     }

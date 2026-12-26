@@ -16,10 +16,11 @@ $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:USERPR
 $adb = Join-Path $sdk "platform-tools\adb.exe"
 $emulator = Join-Path $sdk "emulator\emulator.exe"
 $root = Split-Path $PSScriptRoot -Parent
-$apk = Join-Path $root "app\build\outputs\apk\debug\app-debug.apk"
+$androidDir = Join-Path $root "android"
+$apk = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
 
 if ($Build) {
-    & (Join-Path $root "gradlew.bat") -p $root assembleDebug
+    & (Join-Path $androidDir "gradlew.bat") -p $androidDir assembleDebug
     if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 }
 if (-not (Test-Path $apk)) { throw "No APK at $apk. Run with -Build." }

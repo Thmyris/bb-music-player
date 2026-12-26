@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Make a unified release of BarkBark Music Player: build release\out\BBMusicPlayer.apk plus
-  windows\release\out\BBMusicPlayer-Setup.exe and BBMusicPlayer-Portable.zip, then (when asked,
+  Make a unified release of BarkBark Music Player: build release\out\BBMusicPlayer-android.apk plus
+  windows\release\out\BBMusicPlayer-Setup-win.exe and BBMusicPlayer-Portable-win.zip, then (when asked,
   or with -Publish) publish all three side by side as GitHub release v<version> of
   Thmyris/bb-music-player.
 
@@ -10,7 +10,7 @@
   windows\src\App.cs to match, renames CHANGELOG.md's "## Unreleased" section to
   "## v<new> (today)", builds both platforms, and commits the version change (rolling files
   back if either build fails). Pass -Current to build and publish the version already in
-  app\build.gradle.kts and windows\src\App.cs without bumping.
+  android\app\build.gradle.kts and windows\src\App.cs without bumping.
 
 .EXAMPLE
   .\release\make_release.ps1
@@ -27,13 +27,14 @@ $RequireGoogleServices = $false
 $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $PSScriptRoot "out"
 
-$gradleFile = Join-Path $root "app\build.gradle.kts"
+$androidDir = Join-Path $root "android"
+$gradleFile = Join-Path $androidDir "app\build.gradle.kts"
 $winAppFile = Join-Path $root "windows\src\App.cs"
 $changelogFile = Join-Path $root "CHANGELOG.md"
 $utf8 = New-Object Text.UTF8Encoding $false
 
 $old = (Select-String -Path $gradleFile -Pattern 'versionName = "([^"]+)"').Matches[0].Groups[1].Value
-if (-not $old) { throw "No versionName found in app\build.gradle.kts." }
+if (-not $old) { throw "No versionName found in android\app\build.gradle.kts." }
 
 $gradleOrig = [IO.File]::ReadAllText($gradleFile, [Text.Encoding]::UTF8)
 $winAppOrig = if (Test-Path $winAppFile) { [IO.File]::ReadAllText($winAppFile, [Text.Encoding]::UTF8) } else { $null }
@@ -74,19 +75,19 @@ function Restore-VersionFiles {
 }
 
 "[1/3] Building Android APK..."
-& (Join-Path $root "gradlew.bat") -p $root assembleRelease
+& (Join-Path $androidDir "gradlew.bat") -p $androidDir assembleRelease
 if ($LASTEXITCODE -ne 0) {
     Restore-VersionFiles
     throw "Android build failed. The version stays v$old."
 }
 
-$built = Join-Path $root "app\build\outputs\apk\release\app-release.apk"
+$built = Join-Path $androidDir "app\build\outputs\apk\release\app-release.apk"
 if (-not (Test-Path $built)) {
     Restore-VersionFiles
     throw "No APK at $built."
 }
 New-Item -ItemType Directory -Force $out | Out-Null
-$apk = Join-Path $out "BBMusicPlayer.apk"
+$apk = Join-Path $out "BBMusicPlayer-android.apk"
 Copy-Item $built $apk -Force
 $mb = [math]::Round((Get-Item $apk).Length / 1MB, 1)
 "  Android: $apk ($mb MB)"
@@ -99,8 +100,8 @@ if (-not $NoWindows -and (Test-Path (Join-Path $root "windows\release\make_relea
         Restore-VersionFiles
         throw "Windows build failed. The version stays v$old."
     }
-    $winSetup = Join-Path $root "windows\release\out\BBMusicPlayer-Setup.exe"
-    $winPortable = Join-Path $root "windows\release\out\BBMusicPlayer-Portable.zip"
+    $winSetup = Join-Path $root "windows\release\out\BBMusicPlayer-Setup-win.exe"
+    $winPortable = Join-Path $root "windows\release\out\BBMusicPlayer-Portable-win.zip"
     if (-not (Test-Path $winSetup) -or -not (Test-Path $winPortable)) {
         Restore-VersionFiles
         throw "Windows release artifacts are missing."
@@ -112,14 +113,14 @@ if (-not $NoWindows -and (Test-Path (Join-Path $root "windows\release\make_relea
 }
 
 if (-not $Current) {
-    & git -C $root commit --quiet -m "Release $tag" -- app/build.gradle.kts windows/src/App.cs CHANGELOG.md
+    & git -C $root commit --quiet -m "Release $tag" -- android/app/build.gradle.kts windows/src/App.cs CHANGELOG.md
     if ($LASTEXITCODE -ne 0) { throw "Couldn't commit the version change." }
 }
 
 "[3/3] Publishing..."
 if ($NoPublish) { "Not published (-NoPublish)."; return }
-if ($RequireGoogleServices -and -not (Test-Path (Join-Path $root "app\google-services.json"))) {
-    throw "No app\google-services.json, so this build has no cloud sync. Set it up (README) before publishing."
+if ($RequireGoogleServices -and -not (Test-Path (Join-Path $androidDir "app\google-services.json"))) {
+    throw "No android\app\google-services.json, so this build has no cloud sync. Set it up (README) before publishing."
 }
 $changelog = [IO.File]::ReadAllText($changelogFile, [Text.Encoding]::UTF8)
 $m = [regex]::Match($changelog, "(?ms)^## v?$([regex]::Escape($version))(?=[ \t\r\n])[^\r\n]*\r?\n(.*?)(?=^## |\z)")

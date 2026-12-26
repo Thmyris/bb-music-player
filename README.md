@@ -17,11 +17,11 @@ A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 
 
 **Windows Desktop (`windows/`):** Native `.NET Framework 4.x` WinForms x64 executable (~300 KB, zero Electron bloat) with two switchable layouts (**Foobar Dense** and **Modern Sidebar**), real-time dB-scaled FFT spectrum analyzer, metadata inspector, tabbed virtual playlists with multi-select and drag reordering, instant `waveOut` volume control, global keyboard/mouse hotkeys, hover Back/Forward track switching, pause-after-track cooldown delay, resume-from-last-position, BB Taskbar embedding over named pipe, safe Recycle Bin delete with a 3-second cooldown, integrated **Updater** (**Library → Updater...**) for 2-way YouTube & Spotify playlist sync with an optional hidden 10-minute background service, and every audio format via `ffmpeg`/`ffprobe`.
 
-**Android (`app/`):** Lightweight Kotlin + Jetpack Compose player with Android Auto, MediaStyle lockscreen/notification controls, Bluetooth auto-play, independent in-app volume slider, YouTube-style quick-star playlists, pause-after-track cooldown delay, movable music folder (internal or SD card), and passive Tailscale/LAN PC sync.
+**Android (`android/app/`):** Lightweight Kotlin + Jetpack Compose player with Android Auto, MediaStyle lockscreen/notification controls, Bluetooth auto-play, independent in-app volume slider, YouTube-style quick-star playlists, pause-after-track cooldown delay, movable music folder (internal or SD card), and passive Tailscale/LAN PC sync.
 
 **ReplayGain 2.0 (EBU R128 @ -18 LUFS):** Shared across both platforms — `Track (recommended)` default, `Album`, `Auto`, and `Off` modes, dual preamps (`+0.0 dB` default without RG), peak clipping guard, embedded tag parsing (FLAC, Ogg Vorbis, Opus `R128_*_GAIN`, MP3 ID3v2/APEv2, M4A), and built-in **on-device** (`MediaCodec`) and **PC** (`ffmpeg ebur128`) scanners.
 
-**Self-updates:** Both apps check GitHub Releases from this repository — `BBMusicPlayer.apk` on Android, `BBMusicPlayer-Setup.exe` / `BBMusicPlayer-Portable.zip` on Windows.
+**Self-updates:** Both apps check GitHub Releases from this repository — `BBMusicPlayer-android.apk` on Android, `BBMusicPlayer-Setup-win.exe` / `BBMusicPlayer-Portable-win.zip` on Windows.
 
 <table>
   <tr>
@@ -46,8 +46,8 @@ A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 
 
 Go to the [latest release](https://github.com/Thmyris/bb-music-player/releases/latest) page — every release ships both platforms side by side:
 
-- **Windows:** `BBMusicPlayer-Setup.exe` (installer) or `BBMusicPlayer-Portable.zip`
-- **Android:** `BBMusicPlayer.apk`
+- **Windows:** `BBMusicPlayer-Setup-win.exe` (installer) or `BBMusicPlayer-Portable-win.zip`
+- **Android:** `BBMusicPlayer-android.apk`
 
 ## Syncing Android with your PC
 
@@ -86,13 +86,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File windows\release\make_release
 
 ```powershell
 # Unit tests (ReplayGain DSP, tag parser, EBU R128 analyzer, sync client, Bluetooth, updater)
-.\gradlew.bat testDebugUnitTest
+.\android\gradlew.bat -p android testDebugUnitTest
 
 # PC server unit & integration tests
 python -m unittest pc_server/test_server.py -v
 
 # Build release APK
-.\gradlew.bat assembleRelease
+.\android\gradlew.bat -p android assembleRelease
 ```
 
 ### Combined release (APK + Windows installer + portable zip)

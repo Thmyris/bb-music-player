@@ -1,7 +1,7 @@
 # Makes a release of BarkBark Music Player (the BarkBark suite's standard: apps/README.md in the BarkBark suite
 # assets). From one build:
-#   release\out\BBMusicPlayer-Portable.zip   a BBMusicPlayer folder with the app: unzip anywhere and run
-#   release\out\BBMusicPlayer-Setup.exe      the installer (Inno Setup 6, release\installer.iss)
+#   release\out\BBMusicPlayer-Portable-win.zip   a BBMusicPlayer folder with the app: unzip anywhere and run
+#   release\out\BBMusicPlayer-Setup-win.exe      the installer (Inno Setup 6, release\installer.iss)
 # then, when asked (or with -Publish), publishes both as GitHub release v<version> of Thmyris/bb-music-player,
 # which the app's updater finds. The release notes are the version's "## v<version> (date)"
 # section (or "## <version>") in CHANGELOG.md. make_release.bat runs this by double-click.
@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 # ---- the app ----
 $App = @{
     Name           = 'BarkBark Music Player'
-    # The file names: BBMusicPlayer.exe, BBMusicPlayer-Setup.exe, BBMusicPlayer-Portable.zip.
+    # The file names: BBMusicPlayer.exe, BBMusicPlayer-Setup-win.exe, BBMusicPlayer-Portable-win.zip.
     Short          = 'BBMusicPlayer'
     Repo           = 'Thmyris/bb-music-player'
     # Where the version is written (relative to the project root), and a regex whose first group is it.
@@ -55,10 +55,10 @@ if (Test-Path $updaterSrc) {
 }
 if (-not (Test-Path (Join-Path $stage "$($App.Short).exe"))) { throw "The build has no $($App.Short).exe among the Files to ship." }
 
-"[2/4] Portable: $($App.Short)-Portable.zip..."
-Compress-Archive -Path $stage -DestinationPath (Join-Path $out "$($App.Short)-Portable.zip") -Force
+"[2/4] Portable: $($App.Short)-Portable-win.zip..."
+Compress-Archive -Path $stage -DestinationPath (Join-Path $out "$($App.Short)-Portable-win.zip") -Force
 
-"[3/4] Installer: $($App.Short)-Setup.exe..."
+"[3/4] Installer: $($App.Short)-Setup-win.exe..."
 $iscc = @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw 'Inno Setup 6 was not found. Install it from https://jrsoftware.org/isinfo.php; the portable zip is made.' }
 & $iscc /Q "/DMyAppVersion=$version" (Join-Path $PSScriptRoot 'installer.iss')
@@ -92,7 +92,7 @@ if (-not $Publish) {
     $answer = Read-Host "Publish $tag to GitHub ($($App.Repo)) now? (y/n)"
     if ($answer -notmatch '^(y|yes)$') { 'Not published.'; return }
 }
-& gh release create $tag (Join-Path $out "$($App.Short)-Setup.exe") (Join-Path $out "$($App.Short)-Portable.zip") `
+& gh release create $tag (Join-Path $out "$($App.Short)-Setup-win.exe") (Join-Path $out "$($App.Short)-Portable-win.zip") `
     --repo $App.Repo --target $head --title "$tag" --notes-file $notes
 if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
 "Published $tag. Running copies find it within a day, or at once with Check for updates."

@@ -2664,7 +2664,7 @@ namespace BBMusicPlayer
         {
             string appDir = Path.GetDirectoryName(Application.ExecutablePath) ?? "";
             bool installed = Updater.Installed(appDir);
-            var asset = release.Find(installed ? Updater.SetupAsset : Updater.PortableAsset);
+            var asset = installed ? release.FindSetup() : release.FindPortable();
             if (asset == null)
             {
                 if (!string.IsNullOrWhiteSpace(release.PageUrl))

@@ -1,8 +1,8 @@
 @echo off
 REM ===================================================================
 REM Makes a release of BarkBark Music Player (double-click it):
-REM   release\out\BBMusicPlayer-Portable.zip
-REM   release\out\BBMusicPlayer-Setup.exe
+REM   release\out\BBMusicPlayer-Portable-win.zip
+REM   release\out\BBMusicPlayer-Setup-win.exe
 REM then asks whether to publish them as GitHub release v<version>, which
 REM running copies find and install with their updater. See
 REM make_release.ps1 for the steps. Arguments go through:

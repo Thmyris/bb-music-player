@@ -24,13 +24,14 @@ import java.io.InterruptedIOException
 /**
  * Configuration for a BarkBark Android app's self-updater:
  *   UpdateConfig(name = "BarkBark Example", repo = "Thmyris/bb-example", short = "BBExample")
- * Expects `<short>.apk` on the repository's GitHub releases (public or private with a saved token).
+ * Expects `<short>-android.apk` on the repository's GitHub releases (falling back to legacy `<short>.apk`; public or private with a saved token).
  */
 data class UpdateConfig(
     val name: String,
     val repo: String,
     val short: String,
-    val apkName: String = "$short.apk",
+    val apkName: String = "$short-android.apk",
+    val fallbackApkNames: List<String> = listOf("$short.apk"),
 )
 
 /**
@@ -87,6 +88,7 @@ class UpdateManager(
             apkName = config.apkName,
             userAgent = "${config.short}/$currentVersion (Android)",
             token = _token.value.ifBlank { null },
+            fallbackApkNames = config.fallbackApkNames,
         )
     }
 

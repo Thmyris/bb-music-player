@@ -1,5 +1,5 @@
 ; Inno Setup script for BarkBark Music Player (the BarkBark suite's standard: apps/README.md in the BarkBark suite
-; assets). Builds release\out\BBMusicPlayer-Setup.exe around release\out\stage\BBMusicPlayer\, which
+; assets). Builds release\out\BBMusicPlayer-Setup-win.exe around release\out\stage\BBMusicPlayer\, which
 ; make_release.ps1 fills from one build. Not run by itself: make_release.bat compiles it with
 ; ISCC /DMyAppVersion=<version>.
 ;
@@ -28,7 +28,7 @@ DisableProgramGroupPage=yes
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=out
-OutputBaseFilename=BBMusicPlayer-Setup
+OutputBaseFilename=BBMusicPlayer-Setup-win
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

@@ -4,8 +4,8 @@
 //
 // It looks up the latest release of the app's GitHub repository, and installs a newer one only
 // when the app asks it to: an installed copy (Inno Setup's unins000.exe next to the exe) downloads
-// <Short>-Setup.exe and runs it silently; a portable copy downloads <Short>-Portable.zip and swaps
-// its exe. Either way a PowerShell helper with a small progress window waits for the app to
+// <Short>-Setup-win.exe and runs it silently; a portable copy downloads <Short>-Portable-win.zip and swaps
+// its exe (falling back to legacy <Short>-Setup.exe / <Short>-Portable.zip if needed). Either way a PowerShell helper with a small progress window waits for the app to
 // close, does the work, and starts the app again.
 //
 // A private repository answers an anonymous request with "not found", so the lookup and the
@@ -17,7 +17,7 @@
 //   [assembly: System.Reflection.AssemblyMetadata("BarkBark.Version", "1.0")]
 //   [assembly: System.Reflection.AssemblyMetadata("BarkBark.Repo", "Thmyris/example")]
 //   [assembly: System.Reflection.AssemblyMetadata("BarkBark.Short", "Example")]
-// Short names the files: Example.exe, Example-Setup.exe, Example-Portable.zip (holding an Example
+// Short names the files: Example.exe, Example-Setup-win.exe, Example-Portable-win.zip (holding an Example
 // folder with the exe). The build needs /r:System.Web.Extensions.dll, and an app that unpacks the
 // zip with UnpackPortable also /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll.
 using System;
@@ -38,7 +38,8 @@ namespace BarkBark
         // The app's own, from its BarkBark.* assembly attributes (see the top of this file).
         public static readonly string AppName = Meta("BarkBark.Name"), Version = Meta("BarkBark.Version"),
                                       Repo = Meta("BarkBark.Repo"), Short = Meta("BarkBark.Short");
-        public static readonly string SetupAsset = Short + "-Setup.exe", PortableAsset = Short + "-Portable.zip", ExeName = Short + ".exe";
+        public static readonly string SetupAsset = Short + "-Setup-win.exe", PortableAsset = Short + "-Portable-win.zip", ExeName = Short + ".exe";
+        public static readonly string LegacySetupAsset = Short + "-Setup.exe", LegacyPortableAsset = Short + "-Portable.zip";
         // How often an app looks by itself (the standard: once a day, while it runs).
         public static readonly TimeSpan CheckEvery = TimeSpan.FromHours(24);
         // Where downloads and the helper go.
@@ -65,6 +66,15 @@ namespace BarkBark
                 foreach (Asset a in Assets) if (string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase)) return a;
                 return null;
             }
+
+            public Asset FindAny(params string[] names)
+            {
+                foreach (string n in names) { Asset a = Find(n); if (a != null) return a; }
+                return null;
+            }
+
+            public Asset FindSetup() { return FindAny(SetupAsset, LegacySetupAsset); }
+            public Asset FindPortable() { return FindAny(PortableAsset, LegacyPortableAsset); }
         }
 
         // The latest release. Throws (WebException, IOException) when it cannot be had.
