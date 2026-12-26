@@ -9,7 +9,7 @@ A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://github.com/Thmyris/bb-music-player/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/Thmyris/bb-music-player?style=for-the-badge&logo=github&color=e3b341)](https://github.com/Thmyris/bb-music-player/stargazers)
 
-<img src="docs/screenshots/foobar-dense.png" height="380" alt="BarkBark Music Player for Windows: Foobar Dense layout">&nbsp;&nbsp;<img src="docs/screenshots/android-player.png" height="380" alt="BarkBark Music Player for Android: Player screen">
+<img src="docs/screenshots/foobar-dense.png" height="240" alt="BarkBark Music Player for Windows: Foobar Dense layout">&nbsp;&nbsp;<img src="docs/screenshots/modern-sidebar.png" height="240" alt="BarkBark Music Player for Windows: Modern Sidebar layout">&nbsp;&nbsp;<img src="docs/screenshots/android-player.png" height="240" alt="BarkBark Music Player for Android: Player screen">
 
 </div>
 
