@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace BBMusicPlayer
@@ -47,17 +48,19 @@ namespace BBMusicPlayer
         private sealed class ClientEntry
         {
             public readonly NamedPipeServerStream Pipe;
-            public readonly StreamWriter Writer;
             public readonly object WriteLock = new object();
+            public readonly Queue<byte[]> WriteQueue = new Queue<byte[]>();
+            public bool Writing;
+            public bool Closed;
             public volatile bool IsEmbedded;
 
             public ClientEntry(NamedPipeServerStream pipe)
             {
                 Pipe = pipe;
-                Writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
             }
         }
 
+        private readonly string _pipeName;
         private readonly object _clientsLock = new object();
         private readonly List<ClientEntry> _clients = new List<ClientEntry>();
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
@@ -80,12 +83,23 @@ namespace BBMusicPlayer
             Func<MusicPipeState> stateFactory,
             Action<string, double> onCommand,
             Action<bool> onEmbeddedChanged)
+            : this(PipeName, stateFactory, onCommand, onEmbeddedChanged, false)
         {
+        }
+
+        public PipeControlServer(
+            string pipeName,
+            Func<MusicPipeState> stateFactory,
+            Action<string, double> onCommand,
+            Action<bool> onEmbeddedChanged,
+            bool ignoreDisableInTests)
+        {
+            _pipeName = string.IsNullOrEmpty(pipeName) ? PipeName : pipeName;
             _stateFactory = stateFactory;
             _onCommand = onCommand;
             _onEmbeddedChanged = onEmbeddedChanged;
 
-            if (DisableInTests) return;
+            if (DisableInTests && !ignoreDisableInTests) return;
 
             var t = new Thread(AcceptLoop) { IsBackground = true, Name = "BBMusicPipeAccept" };
             t.Start();
@@ -93,14 +107,19 @@ namespace BBMusicPlayer
 
         public static bool SendCommandToRunningInstance(string cmd)
         {
+            return SendCommandToPipe(PipeName, cmd);
+        }
+
+        public static bool SendCommandToPipe(string pipeName, string cmd)
+        {
             try
             {
-                using (var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out, PipeOptions.Asynchronous))
+                using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.Asynchronous))
                 {
                     client.Connect(250);
                     string line = "{\"cmd\":\"" + cmd + "\"}\n";
                     byte[] bytes = Encoding.UTF8.GetBytes(line);
-                    client.Write(bytes, 0, bytes.Length);
+                    if (!client.WriteAsync(bytes, 0, bytes.Length).Wait(500)) return false;
                     client.Flush();
                     return true;
                 }
@@ -119,9 +138,9 @@ namespace BBMusicPlayer
                 try
                 {
                     server = new NamedPipeServerStream(
-                        PipeName,
+                        _pipeName,
                         PipeDirection.InOut,
-                        4,
+                        NamedPipeServerStream.MaxAllowedServerInstances,
                         PipeTransmissionMode.Byte,
                         PipeOptions.Asynchronous);
                     lock (_acceptLock)
@@ -136,8 +155,7 @@ namespace BBMusicPlayer
                     var entry = new ClientEntry(server);
                     lock (_clientsLock) { _clients.Add(entry); }
 
-                    var ct = new Thread(() => ClientLoop(entry)) { IsBackground = true, Name = "BBMusicPipeClient" };
-                    ct.Start();
+                    StartClientAsync(entry);
                 }
                 catch
                 {
@@ -149,32 +167,52 @@ namespace BBMusicPlayer
             }
         }
 
-        private void ClientLoop(ClientEntry entry)
+        private void StartClientAsync(ClientEntry entry)
         {
+            // Enqueue immediate snapshot asynchronously so reads start without blocking on writes.
+            if (_stateFactory != null)
+            {
+                MusicPipeState snap = _stateFactory();
+                if (snap != null) SendToEntry(entry, _json.Serialize(snap));
+            }
+            Task.Run(() => ClientReadLoopAsync(entry));
+        }
+
+        private async Task ClientReadLoopAsync(ClientEntry entry)
+        {
+            var buf = new byte[4096];
+            var lineBuf = new MemoryStream();
             try
             {
-                // Push immediate snapshot upon connect
-                if (_stateFactory != null)
+                while (!_disposed && entry.Pipe.IsConnected)
                 {
-                    MusicPipeState snap = _stateFactory();
-                    if (snap != null) SendToEntry(entry, _json.Serialize(snap));
-                }
+                    int n = await entry.Pipe.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
+                    if (n <= 0) break;
 
-                using (var reader = new StreamReader(entry.Pipe, Encoding.UTF8, false, 1024, true))
-                {
-                    while (!_disposed && entry.Pipe.IsConnected)
+                    int start = 0;
+                    for (int i = 0; i < n; i++)
                     {
-                        string line = reader.ReadLine();
-                        if (line == null) break;
-                        line = line.Trim();
-                        if (line.Length == 0) continue;
-                        HandleLine(entry, line);
+                        if (buf[i] == (byte)'\n')
+                        {
+                            int len = i - start;
+                            if (len > 0) lineBuf.Write(buf, start, len);
+                            string line = Encoding.UTF8.GetString(lineBuf.ToArray()).Trim();
+                            lineBuf.SetLength(0);
+                            start = i + 1;
+                            if (line.Length > 0) HandleLine(entry, line);
+                        }
+                    }
+                    if (start < n)
+                    {
+                        lineBuf.Write(buf, start, n - start);
+                        if (lineBuf.Length > 65536) lineBuf.SetLength(0);
                     }
                 }
             }
             catch { }
             finally
             {
+                lineBuf.Dispose();
                 RemoveClient(entry);
             }
         }
@@ -240,9 +278,19 @@ namespace BBMusicPlayer
         private void RemoveClient(ClientEntry entry)
         {
             lock (_clientsLock) { _clients.Remove(entry); }
-            try { entry.Writer.Dispose(); } catch { }
-            try { entry.Pipe.Dispose(); } catch { }
+            CloseEntry(entry);
             UpdateEmbeddedStatus();
+        }
+
+        private static void CloseEntry(ClientEntry entry)
+        {
+            lock (entry.WriteLock)
+            {
+                if (entry.Closed) return;
+                entry.Closed = true;
+                entry.WriteQueue.Clear();
+            }
+            try { entry.Pipe.Dispose(); } catch { }
         }
 
         private void UpdateEmbeddedStatus()
@@ -289,19 +337,51 @@ namespace BBMusicPlayer
                 SendToEntry(snap[i], payload);
         }
 
-        private static void SendToEntry(ClientEntry entry, string jsonLine)
+        private void SendToEntry(ClientEntry entry, string jsonLine)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(jsonLine + "\n");
+            bool startPump = false;
+            lock (entry.WriteLock)
+            {
+                if (entry.Closed || _disposed) return;
+                if (entry.WriteQueue.Count > 64) entry.WriteQueue.Dequeue();
+                entry.WriteQueue.Enqueue(bytes);
+                if (!entry.Writing)
+                {
+                    entry.Writing = true;
+                    startPump = true;
+                }
+            }
+            if (startPump) Task.Run(() => PumpWritesAsync(entry));
+        }
+
+        private async Task PumpWritesAsync(ClientEntry entry)
         {
             try
             {
-                lock (entry.WriteLock)
+                while (true)
                 {
-                    if (!entry.Pipe.IsConnected) return;
-                    entry.Writer.WriteLine(jsonLine);
+                    byte[] next;
+                    lock (entry.WriteLock)
+                    {
+                        if (entry.Closed || _disposed || entry.WriteQueue.Count == 0)
+                        {
+                            entry.Writing = false;
+                            return;
+                        }
+                        next = entry.WriteQueue.Dequeue();
+                    }
+                    if (!entry.Pipe.IsConnected)
+                    {
+                        CloseEntry(entry);
+                        return;
+                    }
+                    await entry.Pipe.WriteAsync(next, 0, next.Length).ConfigureAwait(false);
                 }
             }
             catch
             {
-                try { entry.Pipe.Close(); } catch { }
+                CloseEntry(entry);
             }
         }
 
@@ -324,10 +404,7 @@ namespace BBMusicPlayer
                 _clients.Clear();
             }
             for (int i = 0; i < snap.Count; i++)
-            {
-                try { snap[i].Writer.Dispose(); } catch { }
-                try { snap[i].Pipe.Dispose(); } catch { }
-            }
+                CloseEntry(snap[i]);
         }
     }
 }

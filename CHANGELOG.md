@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Fixed taskbar named-pipe handshake deadlock:** switched the control pipe server to full-duplex async I/O with a non-blocking per-client write queue so clients that send `hello` before reading the initial snapshot never stall or time out.
+
 - **Mouse Back / Forward while hovering over the app:** clicking mouse Back (`Mouse4`) or Forward (`Mouse5`) while hovering over any part of the player window switches to the previous or next track—even if the window isn't focused or global hotkeys are turned off. Any global hotkey bound to those buttons still takes priority without double-firing.
 
 - **Modern Sidebar status banner no longer overlaps playlist title:** fixed a bug where switching from Foobar Dense to Modern Sidebar left the status banner (such as "Paused after track" countdown text) stretched across the playlist header behind the playlist name.

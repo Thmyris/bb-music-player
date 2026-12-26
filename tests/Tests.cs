@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using BBMusicPlayer;
 
@@ -33,6 +37,7 @@ internal static class TestRunner
             Run("Spectrum FFT interpolation (no flat bass plateaus, variable bar counts)", TestSpectrumFft);
             Run("Playlist multi-select, drag reorder, and shuffle", TestPlaylistMultiSelectAndReorder);
             Run("Hover mouse Back/Forward navigation & global hotkey precedence", TestHoverMouseNavigation);
+            Run("PipeControlServer loopback handles write-first and read-first clients", TestPipeLoopback);
             Run("MainForm hidden GUI smoke (both layouts) & zero focus steal", () => TestMainFormHidden(outDir));
             Run("OptionsDialog, GlobalHotkeysDialog, TrackDelayDialog, ReplayGainSettingsDialog & SafeDeleteConfirmDialog hidden smoke", () => TestDialogsHidden(outDir));
             Run("Zero foreground hits during entire hidden test run", () =>
@@ -389,6 +394,52 @@ internal static class TestRunner
             Assert(!yesBtn.Enabled && yesBtn.Text == "Yes (3s)", "Yes button should start disabled at 3s");
             delDlg.Close();
             Application.DoEvents();
+        }
+    }
+
+    private static void TestPipeLoopback()
+    {
+        string pipeName = "BBMusicPlayer_Test_" + Guid.NewGuid().ToString("N");
+        var gotCmd = new ManualResetEventSlim(false);
+        var gotEmbedded = new ManualResetEventSlim(false);
+        string receivedCmd = "";
+        var state = new MusicPipeState { title = "Loopback Song", playing = true, pid = 1234 };
+
+        using (var server = new PipeControlServer(
+            pipeName,
+            () => state,
+            (cmd, val) => { receivedCmd = cmd; gotCmd.Set(); },
+            emb => { if (emb) gotEmbedded.Set(); },
+            true))
+        {
+            // Write-first client (mirrors old MusicPipeClient order that used to deadlock)
+            using (var c1 = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+            {
+                c1.Connect(2000);
+                byte[] hello = Encoding.UTF8.GetBytes("{\"cmd\":\"hello\",\"embedded\":true}\n");
+                Assert(c1.WriteAsync(hello, 0, hello.Length).Wait(1500), "Write-first hello timed out");
+                byte[] buf = new byte[2048];
+                Task<int> readTask = c1.ReadAsync(buf, 0, buf.Length);
+                Assert(readTask.Wait(1500), "Write-first read snapshot timed out");
+                string text = Encoding.UTF8.GetString(buf, 0, readTask.Result);
+                Assert(text.Contains("Loopback Song"), "Expected snapshot payload, got: " + text);
+                Assert(gotEmbedded.Wait(1500), "Server did not mark client embedded");
+
+                byte[] cmdBytes = Encoding.UTF8.GetBytes("{\"cmd\":\"next\"}\n");
+                Assert(c1.WriteAsync(cmdBytes, 0, cmdBytes.Length).Wait(1500), "Command write timed out");
+                Assert(gotCmd.Wait(1500) && receivedCmd == "next", "Expected command 'next', got: " + receivedCmd);
+            }
+
+            // Read-first client
+            using (var c2 = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+            {
+                c2.Connect(2000);
+                byte[] buf = new byte[2048];
+                Task<int> readTask = c2.ReadAsync(buf, 0, buf.Length);
+                Assert(readTask.Wait(1500), "Read-first initial snapshot timed out");
+                string text = Encoding.UTF8.GetString(buf, 0, readTask.Result);
+                Assert(text.Contains("Loopback Song"), "Read-first snapshot mismatch: " + text);
+            }
         }
     }
 }
