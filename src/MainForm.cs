@@ -91,6 +91,7 @@ namespace BBMusicPlayer
         private bool _syncingTaskbar;
         private string _lastPipeKey = "";
         private DateTime _lastPipePushUtc = DateTime.MinValue;
+        private DateTime _lastResumeSaveUtc = DateTime.MinValue;
         private bool _delayActive;
         private DateTime _delayEndUtc;
         private int _pendingNextPlaylistIdx = -1;
@@ -1517,6 +1518,8 @@ namespace BBMusicPlayer
                 _seekBar.SetProgress(pos, dur);
                 _timeLeft.Text = AppStore.FormatDuration(pos);
                 _timeRight.Text = AppStore.FormatDuration(dur);
+                if (!_engine.IsPaused && (DateTime.UtcNow - _lastResumeSaveUtc).TotalSeconds >= 10.0)
+                    SavePlaybackPosition(true);
             }
             UpdateStatusTech();
             PushPipeState(false);
@@ -1828,6 +1831,8 @@ namespace BBMusicPlayer
             _settings.LastTrackId = _playingTrack.Id ?? "";
             _settings.LastPlaylistIndex = playlistIdx;
             _settings.LastPositionMs = safeStart;
+            _lastResumeSaveUtc = DateTime.UtcNow;
+            AppStore.SaveSettings(_settings);
 
             UpdateGainAndStatus();
             try
@@ -1875,7 +1880,7 @@ namespace BBMusicPlayer
             Text = prefix + "  \u2014  " + App.Name;
         }
 
-        private void SavePlaybackPosition()
+        private void SavePlaybackPosition(bool flushToDisk = false)
         {
             if (_playingTrack != null && _engine.IsActive)
             {
@@ -1886,6 +1891,11 @@ namespace BBMusicPlayer
                 if (pos < 0) pos = 0;
                 if (_playingTrack.DurationMs > 0 && pos >= _playingTrack.DurationMs - 1000) pos = 0;
                 _settings.LastPositionMs = pos;
+                if (flushToDisk)
+                {
+                    _lastResumeSaveUtc = DateTime.UtcNow;
+                    AppStore.SaveSettings(_settings);
+                }
             }
         }
 
@@ -1962,7 +1972,7 @@ namespace BBMusicPlayer
             else
             {
                 _engine.Pause();
-                SavePlaybackPosition();
+                SavePlaybackPosition(true);
                 UpdateTransportUi();
                 if (_playingTrack != null) _playlistView.SetPlayingTrack(_playingTrack.Id, true);
             }
@@ -1971,7 +1981,7 @@ namespace BBMusicPlayer
         private void StopPlayback()
         {
             if (_delayActive) CancelTrackDelay();
-            SavePlaybackPosition();
+            SavePlaybackPosition(true);
             _engine.Stop();
             UpdateTransportUi();
             _seekBar.SetProgress(_settings.LastPositionMs, _playingTrack != null ? _playingTrack.DurationMs : 0);
