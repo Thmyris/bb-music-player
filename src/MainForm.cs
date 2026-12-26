@@ -1993,8 +1993,18 @@ namespace BBMusicPlayer
             {
                 string clip = _currentAppliedGain.ClippingPrevented ? " !" : "";
                 string src = _currentAppliedGain.SourceLabel == "No RG" ? "RG" : ("RG " + _currentAppliedGain.SourceLabel);
+                float displayDb = _currentAppliedGain.EffectiveGainDb;
+                if (_playingTrack != null &&
+                    !string.IsNullOrEmpty(_playingTrack.FilePath) &&
+                    _playingTrack.FilePath.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) &&
+                    _playingTrack.ReplayGain != null &&
+                    string.Equals(_playingTrack.ReplayGain.Source, "r128", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Display Opus R128 gain relative to +0.0 dB while background DSP keeps the full -23 -> -18 LUFS normalization.
+                    displayDb -= 5.0f;
+                }
                 _rgPillBtn.Text = string.Format("{0}: {1:+0.0;-0.0;+0.0} dB{2}",
-                    src, _currentAppliedGain.EffectiveGainDb, clip);
+                    src, displayDb, clip);
                 _rgPillBtn.ForeColor = UiPalette.AccentBright;
             }
         }

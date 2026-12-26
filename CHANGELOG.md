@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Fixed Opus `R128_TRACK_GAIN=0` `+5.0 dB` boost:** ignored placeholder `R128_TRACK_GAIN=0` / `R128_ALBUM_GAIN=0` headers so un-normalized Opus files stay at `+0.0 dB`, while non-zero Opus R128 tags keep full background loudness normalization and display relative to `+0.0 dB` in the ReplayGain pill.
+
 - **Delay button always visible in Modern Sidebar:** swapped the bottom-dock priority so the **Pause after track** (`Delay`) pill stays visible right next to the volume control even on narrower windows, with the ReplayGain pill beside it when space allows (and always accessible via `Options → ReplayGain Settings & Scanner...`).
 
 - **Fixed taskbar named-pipe handshake deadlock:** switched the control pipe server to full-duplex async I/O with a non-blocking per-client write queue so clients that send `hello` before reading the initial snapshot never stall or time out.

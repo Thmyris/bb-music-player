@@ -252,18 +252,26 @@ namespace BBMusicPlayer
             float? ag = ParseDbTag(tags, "REPLAYGAIN_ALBUM_GAIN");
             float? ap = ParsePeakTag(tags, "REPLAYGAIN_ALBUM_PEAK");
 
-            // Opus R128_TRACK_GAIN / R128_ALBUM_GAIN (Q7.8 fixed-point dB relative to -23 LUFS -> +5 dB to -18 LUFS)
+            // Opus R128_TRACK_GAIN / R128_ALBUM_GAIN (Q7.8 fixed-point dB relative to -23 LUFS -> +5 dB to -18 LUFS).
+            // Encoders write 0 as an un-normalized placeholder, so ignore q78 == 0 to avoid a bogus +5 dB boost.
+            bool usedR128 = false;
             if (!tg.HasValue && tags.TryGetValue("R128_TRACK_GAIN", out v))
             {
                 int q78;
-                if (int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out q78))
+                if (int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out q78) && q78 != 0)
+                {
                     tg = (q78 / 256.0f) + 5.0f;
+                    usedR128 = true;
+                }
             }
             if (!ag.HasValue && tags.TryGetValue("R128_ALBUM_GAIN", out v))
             {
                 int q78;
-                if (int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out q78))
+                if (int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out q78) && q78 != 0)
+                {
                     ag = (q78 / 256.0f) + 5.0f;
+                    usedR128 = true;
+                }
             }
 
             if (tg.HasValue || ag.HasValue)
@@ -274,7 +282,7 @@ namespace BBMusicPlayer
                     TrackPeak = tp,
                     AlbumGainDb = ag,
                     AlbumPeak = ap,
-                    Source = "tag",
+                    Source = usedR128 ? "r128" : "tag",
                 };
             }
         }
@@ -376,15 +384,24 @@ namespace BBMusicPlayer
                 float? ag = MatchFloat(latin, @"REPLAYGAIN_ALBUM_GAIN[=\0\s]+([+-]?\d+(?:\.\d+)?)\s*(?:dB)?");
                 float? ap = MatchFloat(latin, @"REPLAYGAIN_ALBUM_PEAK[=\0\s]+(\d+(?:\.\d+)?)");
 
+                bool usedR128 = false;
                 if (!tg.HasValue)
                 {
                     float? r128 = MatchFloat(latin, @"R128_TRACK_GAIN[=\0\s]+([+-]?\d+)");
-                    if (r128.HasValue) tg = (r128.Value / 256.0f) + 5.0f;
+                    if (r128.HasValue && Math.Abs(r128.Value) > 0.5f)
+                    {
+                        tg = (r128.Value / 256.0f) + 5.0f;
+                        usedR128 = true;
+                    }
                 }
                 if (!ag.HasValue)
                 {
                     float? r128 = MatchFloat(latin, @"R128_ALBUM_GAIN[=\0\s]+([+-]?\d+)");
-                    if (r128.HasValue) ag = (r128.Value / 256.0f) + 5.0f;
+                    if (r128.HasValue && Math.Abs(r128.Value) > 0.5f)
+                    {
+                        ag = (r128.Value / 256.0f) + 5.0f;
+                        usedR128 = true;
+                    }
                 }
 
                 if (tg.HasValue || ag.HasValue)
@@ -395,7 +412,7 @@ namespace BBMusicPlayer
                         TrackPeak = tp,
                         AlbumGainDb = ag,
                         AlbumPeak = ap,
-                        Source = "tag",
+                        Source = usedR128 ? "r128" : "tag",
                     };
                 }
             }
