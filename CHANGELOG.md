@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Header Order button no longer clipped on launch:** fixed a layout bug where the Search box overlapped the Order dropdown when the app first opened in Foobar Dense mode.
+
 - **Pause after track:** configurable fixed (seconds or `15s` / `3m` / `10m` / `15m` presets) or random min–max delay between tracks with a live countdown, `Play Now` / `Stop` controls, and auto-saving settings (accessible from the status bar `Delay` pill or Options).
 - **Separate playback & audio lines:** in Foobar Dense, transport + seek sit on their own row above a full-width volume bar row, while Order and an expanding Search box stay in the top header.
 - **Instant volume & mute response:** volume changes now apply directly to the audio stream via `waveOutSetVolume` with zero buffer delay (plus smaller PCM buffers for snappier seeking).

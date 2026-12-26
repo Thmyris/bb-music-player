@@ -214,11 +214,24 @@ internal static class TestRunner
         var sw = Stopwatch.StartNew();
         using (var form = new MainForm())
         {
+            form.SkipSaveOnCloseForTest = true;
             form.Show();
             Application.DoEvents();
             sw.Stop();
             Assert(sw.ElapsedMilliseconds < 2000, "MainForm startup exceeded budget: " + sw.ElapsedMilliseconds + "ms");
             Assert(form.Width >= 760 && form.Height >= 480, "MainForm size invalid");
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var initOrderWrap = typeof(MainForm).GetField("_headerOrderWrap", flags).GetValue(form) as Control;
+            var initOrderBtn = typeof(MainForm).GetField("_orderBtn", flags).GetValue(form) as Control;
+            var initSearchWrap = typeof(MainForm).GetField("_searchWrap", flags).GetValue(form) as Control;
+            if (initOrderWrap != null && initOrderWrap.Visible)
+            {
+                Assert(initOrderWrap.Width >= initOrderBtn.Width + 4,
+                    "Header Order button clipped on startup: wrap=" + initOrderWrap.Width + " btn=" + initOrderBtn.Width);
+                if (initSearchWrap != null && initSearchWrap.Visible)
+                    Assert(!initOrderWrap.Bounds.IntersectsWith(initSearchWrap.Bounds),
+                        "Header Search overlaps Order on startup");
+            }
             form.SetLayoutForTest(UiLayout.FoobarDense);
             Application.DoEvents();
             using (var bmp = QuietWindows.GrabWindow(form.Handle))

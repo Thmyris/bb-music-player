@@ -161,7 +161,7 @@ namespace BBMusicPlayer
                 Theme.Current.ApplyTitleBar(Handle);
                 _hotkeys.Configure(_settings.Hotkeys, _settings.GlobalHotkeysEnabled);
             };
-            Load += (s, e) => ApplySplittersIfFoobar();
+            Load += (s, e) => { ApplySplittersIfFoobar(); LayoutHeader(); };
             Resize += (s, e) =>
             {
                 if (_capMax != null) _capMax.Maximized = WindowState == FormWindowState.Maximized;
@@ -171,6 +171,8 @@ namespace BBMusicPlayer
             _uiTimer.Tick += OnUiTick;
             _uiTimer.Start();
         }
+
+        internal bool SkipSaveOnCloseForTest { get; set; }
 
         internal void SetLayoutForTest(UiLayout layout)
         {
@@ -931,8 +933,9 @@ namespace BBMusicPlayer
             if (_headerOrderWrap != null)
             {
                 orderW = _orderBtn.Width + S(8);
-                _headerOrderWrap.Visible = free >= S(140);
-                if (_headerOrderWrap.Visible)
+                bool showOrder = free >= Math.Max(S(140), orderW);
+                _headerOrderWrap.Visible = showOrder;
+                if (showOrder)
                 {
                     _headerOrderWrap.Width = orderW;
                     _orderBtn.Location = new Point(S(2), (_headerOrderWrap.ClientSize.Height - _orderBtn.Height) / 2);
@@ -946,8 +949,9 @@ namespace BBMusicPlayer
             int freeForSearch = free - orderW;
             bool expanded = _searchBox.Focused || !string.IsNullOrEmpty(_searchBox.Text);
             int desiredSearchW = expanded ? S(240) : S(116);
-            _searchWrap.Visible = freeForSearch >= S(84);
-            if (_searchWrap.Visible)
+            bool showSearch = freeForSearch >= S(84);
+            _searchWrap.Visible = showSearch;
+            if (showSearch)
                 _searchWrap.Width = Math.Max(S(84), Math.Min(desiredSearchW, freeForSearch - S(8)));
 
             _header.Invalidate();
@@ -2353,8 +2357,11 @@ namespace BBMusicPlayer
                 }
                 catch { }
             }
-            AppStore.SaveSettings(_settings);
-            AppStore.SavePlaylists(_playlists);
+            if (!SkipSaveOnCloseForTest)
+            {
+                AppStore.SaveSettings(_settings);
+                AppStore.SavePlaylists(_playlists);
+            }
         }
 
         protected override void Dispose(bool disposing)
