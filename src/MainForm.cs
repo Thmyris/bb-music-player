@@ -1809,7 +1809,7 @@ namespace BBMusicPlayer
             PlayFromPlaylist(_activePlaylistIdx, realIdx, visibleIdx);
         }
 
-        private void PlayFromPlaylist(int playlistIdx, int trackIdx, int? knownVisibleIdx = null)
+        private void PlayFromPlaylist(int playlistIdx, int trackIdx, int? knownVisibleIdx = null, long startMs = 0)
         {
             if (playlistIdx < 0 || playlistIdx >= _playlists.Count) return;
             var pl = _playlists[playlistIdx];
@@ -1820,10 +1820,19 @@ namespace BBMusicPlayer
             _playingTrackIdx = trackIdx;
             _playingTrack = pl.Tracks[trackIdx];
 
+            long safeStart = startMs > 0 ? startMs : 0;
+            if (_playingTrack.DurationMs > 0 && safeStart >= _playingTrack.DurationMs - 1000)
+                safeStart = 0;
+
+            _settings.LastTrackFilePath = _playingTrack.FilePath ?? "";
+            _settings.LastTrackId = _playingTrack.Id ?? "";
+            _settings.LastPlaylistIndex = playlistIdx;
+            _settings.LastPositionMs = safeStart;
+
             UpdateGainAndStatus();
             try
             {
-                _engine.Play(_playingTrack.FilePath, 0);
+                _engine.Play(_playingTrack.FilePath, safeStart);
                 UpdateTransportUi();
                 _playlistView.SetPlayingTrack(_playingTrack.Id, false);
                 if (playlistIdx == _activePlaylistIdx)
@@ -1866,6 +1875,61 @@ namespace BBMusicPlayer
             Text = prefix + "  \u2014  " + App.Name;
         }
 
+        private void SavePlaybackPosition()
+        {
+            if (_playingTrack != null && _engine.IsActive)
+            {
+                _settings.LastTrackFilePath = _playingTrack.FilePath ?? "";
+                _settings.LastTrackId = _playingTrack.Id ?? "";
+                _settings.LastPlaylistIndex = _playingPlaylistIdx;
+                long pos = _engine.PositionMs;
+                if (pos < 0) pos = 0;
+                if (_playingTrack.DurationMs > 0 && pos >= _playingTrack.DurationMs - 1000) pos = 0;
+                _settings.LastPositionMs = pos;
+            }
+        }
+
+        private bool TryFindLastTrack(out int playlistIdx, out int trackIdx)
+        {
+            playlistIdx = -1;
+            trackIdx = -1;
+            string lastId = _settings.LastTrackId;
+            string lastPath = _settings.LastTrackFilePath;
+            if (string.IsNullOrEmpty(lastId) && string.IsNullOrEmpty(lastPath)) return false;
+
+            if (_settings.LastPlaylistIndex >= 0 && _settings.LastPlaylistIndex < _playlists.Count)
+            {
+                var pl = _playlists[_settings.LastPlaylistIndex];
+                for (int i = 0; i < pl.Tracks.Count; i++)
+                {
+                    var tr = pl.Tracks[i];
+                    if ((!string.IsNullOrEmpty(lastId) && tr.Id == lastId) ||
+                        (!string.IsNullOrEmpty(lastPath) && string.Equals(tr.FilePath, lastPath, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        playlistIdx = _settings.LastPlaylistIndex;
+                        trackIdx = i;
+                        return true;
+                    }
+                }
+            }
+            for (int p = 0; p < _playlists.Count; p++)
+            {
+                var pl = _playlists[p];
+                for (int i = 0; i < pl.Tracks.Count; i++)
+                {
+                    var tr = pl.Tracks[i];
+                    if ((!string.IsNullOrEmpty(lastId) && tr.Id == lastId) ||
+                        (!string.IsNullOrEmpty(lastPath) && string.Equals(tr.FilePath, lastPath, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        playlistIdx = p;
+                        trackIdx = i;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         private void PlayOrResume()
         {
             if (_delayActive) { PlayPendingNextNow(); return; }
@@ -1874,6 +1938,12 @@ namespace BBMusicPlayer
                 _engine.Resume();
                 UpdateTransportUi();
                 if (_playingTrack != null) _playlistView.SetPlayingTrack(_playingTrack.Id, false);
+                return;
+            }
+            int lastP, lastT;
+            if (TryFindLastTrack(out lastP, out lastT))
+            {
+                PlayFromPlaylist(lastP, lastT, null, _settings.LastPositionMs);
                 return;
             }
             if (_playlistView.SelectedIndex >= 0) PlayVisibleIndex(_playlistView.SelectedIndex);
@@ -1892,6 +1962,7 @@ namespace BBMusicPlayer
             else
             {
                 _engine.Pause();
+                SavePlaybackPosition();
                 UpdateTransportUi();
                 if (_playingTrack != null) _playlistView.SetPlayingTrack(_playingTrack.Id, true);
             }
@@ -1900,10 +1971,11 @@ namespace BBMusicPlayer
         private void StopPlayback()
         {
             if (_delayActive) CancelTrackDelay();
+            SavePlaybackPosition();
             _engine.Stop();
             UpdateTransportUi();
-            _seekBar.SetProgress(0, _playingTrack != null ? _playingTrack.DurationMs : 0);
-            _timeLeft.Text = "0:00";
+            _seekBar.SetProgress(_settings.LastPositionMs, _playingTrack != null ? _playingTrack.DurationMs : 0);
+            _timeLeft.Text = AppStore.FormatDuration(_settings.LastPositionMs);
             UpdateStatusTech();
             _playlistView.SetPlayingTrack(null, false);
             UpdateNowPlayingLabels(null);
@@ -2533,6 +2605,7 @@ namespace BBMusicPlayer
             _hotkeys.Dispose();
             if (_pipeServer != null) _pipeServer.Dispose();
             if (_trayIcon != null) { _trayIcon.Visible = false; }
+            SavePlaybackPosition();
             _engine.Stop();
 
             if (WindowState == FormWindowState.Normal)

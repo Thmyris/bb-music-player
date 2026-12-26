@@ -316,6 +316,10 @@ namespace BBMusicPlayer
         public bool GlobalHotkeysEnabled { get; set; }
         public List<HotkeyBinding> Hotkeys { get; set; }
         public TrackDelaySettings TrackDelay { get; set; }
+        public string LastTrackFilePath { get; set; }
+        public string LastTrackId { get; set; }
+        public int LastPlaylistIndex { get; set; }
+        public long LastPositionMs { get; set; }
 
         public AppSettings()
         {
@@ -336,6 +340,10 @@ namespace BBMusicPlayer
             GlobalHotkeysEnabled = true;
             Hotkeys = CreateDefaultHotkeys();
             TrackDelay = new TrackDelaySettings();
+            LastTrackFilePath = "";
+            LastTrackId = "";
+            LastPlaylistIndex = -1;
+            LastPositionMs = 0;
         }
 
         public static List<HotkeyBinding> CreateDefaultHotkeys()
