@@ -97,12 +97,16 @@ namespace BBMusicPlayer
                 Dock = DockStyle.Left,
                 LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow,
                 AutoSize = false,
-                Width = 290,
+                Width = 345,
                 CanOverflow = false,
                 BackColor = Color.FromArgb(248, 248, 248),
                 Padding = new Padding(2, 2, 0, 0),
             };
-            menu.Items.AddRange(BuildMenuItems());
+            foreach (var item in BuildMenuItems())
+            {
+                item.Padding = new Padding(3, 1, 3, 1);
+                menu.Items.Add(item);
+            }
 
             var transportPanel = new FlowLayoutPanel
             {
