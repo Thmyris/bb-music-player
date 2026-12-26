@@ -22,6 +22,7 @@ namespace BBMusicPlayer
         public long posMs { get; set; }
         public long durMs { get; set; }
         public float volume { get; set; }
+        public int volumeStepPercent { get; set; }
         public bool muted { get; set; }
         public bool delayActive { get; set; }
         public double delayRemainingSec { get; set; }

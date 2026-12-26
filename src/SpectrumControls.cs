@@ -270,10 +270,18 @@ namespace BBMusicPlayer
             Invalidate();
         }
 
+        private float _wheelStep = 0.03f;
+        public float WheelStep
+        {
+            get { return _wheelStep; }
+            set { _wheelStep = value; }
+        }
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            SetAndNotify(_value + (e.Delta > 0 ? 0.04f : -0.04f));
+            float step = Math.Max(0.01f, Math.Min(0.25f, _wheelStep));
+            SetAndNotify(_value + (e.Delta > 0 ? step : -step));
         }
 
         private int Pad { get { return Gfx.S(4); } }

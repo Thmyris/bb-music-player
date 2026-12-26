@@ -313,6 +313,7 @@ namespace BBMusicPlayer
         public string SkippedVersion { get; set; }
         public UiLayout Layout { get; set; }
         public int SpectrumBarCount { get; set; }
+        public int VolumeStepPercent { get; set; }
         public bool GlobalHotkeysEnabled { get; set; }
         public List<HotkeyBinding> Hotkeys { get; set; }
         public TrackDelaySettings TrackDelay { get; set; }
@@ -337,6 +338,7 @@ namespace BBMusicPlayer
             SkippedVersion = "";
             Layout = UiLayout.FoobarDense;
             SpectrumBarCount = 64;
+            VolumeStepPercent = 3;
             GlobalHotkeysEnabled = true;
             Hotkeys = CreateDefaultHotkeys();
             TrackDelay = new TrackDelaySettings();

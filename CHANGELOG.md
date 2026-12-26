@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
+- **Shared global volume step (3% default):** unified the mouse-wheel volume slider and `VolUp`/`VolDown` global hotkeys on `Settings.VolumeStepPercent` (default **3%**, synced over the control pipe with BB Taskbar via `volumeStepPercent` / `set_vol_step`).
+
 - **Opus R128 display offset in Gain column & Properties:** applied the same `-5.0 dB` display offset for Opus `r128`-tagged tracks in the playlist `Gain` column (both layouts), sorting, and Track/Album properties while keeping the backend DSP unchanged.
 
 - **Swapped volume & playback rows in Foobar Dense:** moved the volume bar above the playback buttons and removed the `VOLUME` text label.

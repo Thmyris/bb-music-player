@@ -160,6 +160,7 @@ namespace BBMusicPlayer
                 embedded => SafeUi(() => { SyncTaskbarAndTrayState(); PushPipeState(true); }));
 
             _volumeCtrl.Value = _settings.Volume;
+            _volumeCtrl.WheelStep = Math.Max(1, Math.Min(25, _settings.VolumeStepPercent)) / 100f;
             _timeLeft.Text = "0:00";
             _timeRight.Text = "0:00";
             UpdateVolumeUi();
@@ -1266,8 +1267,8 @@ namespace BBMusicPlayer
                 case "Stop": StopPlayback(); break;
                 case "Prev": PlayPrevious(); break;
                 case "Next": PlayNext(false); break;
-                case "VolUp": AdjustVolume(+0.05f); break;
-                case "VolDown": AdjustVolume(-0.05f); break;
+                case "VolUp": AdjustVolume(Math.Max(1, Math.Min(25, _settings.VolumeStepPercent)) / 100f); break;
+                case "VolDown": AdjustVolume(-Math.Max(1, Math.Min(25, _settings.VolumeStepPercent)) / 100f); break;
                 case "Mute": ToggleMute(); break;
                 case "SeekBack": SeekRelative(-5000); break;
                 case "SeekForward": SeekRelative(+5000); break;
@@ -2534,6 +2535,15 @@ namespace BBMusicPlayer
                     break;
                 }
                 case "vol_delta": AdjustVolume((float)value); break;
+                case "set_vol_step":
+                {
+                    int pct = Math.Max(1, Math.Min(25, (int)Math.Round(value)));
+                    _settings.VolumeStepPercent = pct;
+                    _volumeCtrl.WheelStep = pct / 100f;
+                    AppStore.SaveSettings(_settings);
+                    PushPipeState(true);
+                    break;
+                }
                 case "mute_toggle": ToggleMute(); break;
                 case "seek":
                     if (_playingTrack != null)
@@ -2568,6 +2578,7 @@ namespace BBMusicPlayer
                 posMs = _engine.IsActive ? _engine.PositionMs : 0,
                 durMs = _playingTrack != null ? _playingTrack.DurationMs : 0,
                 volume = _settings.Volume,
+                volumeStepPercent = Math.Max(1, Math.Min(25, _settings.VolumeStepPercent)),
                 muted = _isMuted,
                 delayActive = _delayActive,
                 delayRemainingSec = _delayActive ? Math.Max(0.0, (_delayEndUtc - DateTime.UtcNow).TotalSeconds) : 0.0,
