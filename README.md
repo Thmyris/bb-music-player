@@ -2,7 +2,7 @@
 
 <h1><img src="docs/logo.png" width="44" align="absmiddle" alt=""> BarkBark Music Player</h1>
 
-A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 2.0 (EBU R128), Tailscale PC sync, tabbed virtual playlists, pause-after-track delay, and a real-time FFT spectrum visualizer.
+A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 2.0 (EBU R128), **2-way YouTube & Spotify playlist sync** (with auto-tagging, duplicate detection, and background sync), Tailscale PC sync, tabbed virtual playlists, pause-after-track delay, and a real-time FFT spectrum visualizer.
 
 [![Latest release](https://img.shields.io/github/v/release/Thmyris/bb-music-player?style=for-the-badge&color=2ea043)](https://github.com/Thmyris/bb-music-player/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Thmyris/bb-music-player/releases/latest)
