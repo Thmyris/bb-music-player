@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v0.22)
+## v0.23 (2026-12-27)
 
 - **Windows — Configurable Music Folder:** added a single **Music Folder** in `Options` and `Library → Music Folder...` showing path, track count, and total size. Choose an existing folder to index audio files, `.m3u`/`.m3u8` playlists, and subfolder playlists (preserving manual playlists and cached ReplayGain tags on rescan), or safely **move** your current music to a new folder with byte-size verification, collision disambiguation, rollback on cancel/error, and crash-recovery journaling on startup.
 - **Platform-tagged release assets & `android/` layout:** moved the Android Gradle project into `android/` (matching `windows/`) and renamed release artifacts to the new BarkBark suite standard: `BBMusicPlayer-Portable-win.zip`, `BBMusicPlayer-Setup-win.exe`, and `BBMusicPlayer-android.apk`. Both self-updaters check the new names first and fall back to legacy filenames for older releases.
