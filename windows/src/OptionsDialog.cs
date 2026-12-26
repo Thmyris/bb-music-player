@@ -21,6 +21,7 @@ namespace BBMusicPlayer
         private readonly RadioButton _rbFoobar;
         private readonly RadioButton _rbModern;
         private readonly ComboBox _barCombo;
+        private readonly CheckBox _chkEmbedTaskbar;
         private Label _folderPathLbl;
         private Label _folderStatsLbl;
         private Button _folderRescanBtn;
@@ -50,7 +51,7 @@ namespace BBMusicPlayer
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(S(540), S(356));
+            ClientSize = new Size(S(540), S(384));
             BackColor = UiPalette.BgWindow;
             ForeColor = UiPalette.TextPrimary;
             Font = new Font("Segoe UI", 9f);
@@ -132,7 +133,7 @@ namespace BBMusicPlayer
             var layoutBox = new Panel
             {
                 Location = new Point(pad, y),
-                Size = new Size(innerW, S(106)),
+                Size = new Size(innerW, S(134)),
                 BackColor = UiPalette.BgSurface,
             };
             layoutBox.Paint += (s, e) =>
@@ -192,7 +193,18 @@ namespace BBMusicPlayer
                 Font = new Font("Segoe UI", 8.25f),
             };
 
-            layoutBox.Controls.AddRange(new Control[] { _rbFoobar, _rbModern, barLbl, _barCombo, barHint });
+            _chkEmbedTaskbar = new CheckBox
+            {
+                Text = "Embed controls in BB Taskbar",
+                Checked = _settings.EmbedInTaskbar,
+                Location = new Point(S(14), S(100)),
+                Size = new Size(innerW - S(28), S(22)),
+                ForeColor = UiPalette.TextHeading,
+                BackColor = UiPalette.BgSurface,
+                UseMnemonic = false,
+            };
+
+            layoutBox.Controls.AddRange(new Control[] { _rbFoobar, _rbModern, barLbl, _barCombo, barHint, _chkEmbedTaskbar });
             Controls.Add(layoutBox);
             y += layoutBox.Height + S(18);
 
@@ -204,6 +216,7 @@ namespace BBMusicPlayer
             {
                 _settings.Layout = _rbModern.Checked ? UiLayout.ModernSidebar : UiLayout.FoobarDense;
                 if (_barCombo.SelectedItem is int) _settings.SpectrumBarCount = (int)_barCombo.SelectedItem;
+                _settings.EmbedInTaskbar = _chkEmbedTaskbar.Checked;
                 if (_onApplied != null) _onApplied();
                 DialogResult = DialogResult.OK;
                 Close();

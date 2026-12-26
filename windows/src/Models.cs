@@ -318,6 +318,7 @@ namespace BBMusicPlayer
         public bool GlobalHotkeysEnabled { get; set; }
         public List<HotkeyBinding> Hotkeys { get; set; }
         public TrackDelaySettings TrackDelay { get; set; }
+        public bool EmbedInTaskbar { get; set; }
         public string LastTrackFilePath { get; set; }
         public string LastTrackId { get; set; }
         public int LastPlaylistIndex { get; set; }
@@ -344,6 +345,7 @@ namespace BBMusicPlayer
             GlobalHotkeysEnabled = true;
             Hotkeys = CreateDefaultHotkeys();
             TrackDelay = new TrackDelaySettings();
+            EmbedInTaskbar = true;
             LastTrackFilePath = "";
             LastTrackId = "";
             LastPlaylistIndex = -1;

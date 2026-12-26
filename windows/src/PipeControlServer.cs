@@ -27,6 +27,7 @@ namespace BBMusicPlayer
         public bool delayActive { get; set; }
         public double delayRemainingSec { get; set; }
         public bool delayEnabled { get; set; }
+        public bool embedInTaskbar { get; set; }
 
         public MusicPipeState()
         {
@@ -34,6 +35,7 @@ namespace BBMusicPlayer
             exe = "";
             title = "";
             artist = "";
+            embedInTaskbar = true;
         }
     }
 

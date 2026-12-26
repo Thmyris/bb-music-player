@@ -1363,6 +1363,8 @@ namespace BBMusicPlayer
                 {
                     _spectrum.BarCount = _settings.SpectrumBarCount;
                     AppStore.SaveSettings(_settings);
+                    SyncTaskbarAndTrayState();
+                    PushPipeState(true);
                     if (_settings.Layout != prevLayout) ApplyLayout(_settings.Layout, false);
                     _statusBanner.Text = "Options saved.";
                 },
@@ -2757,7 +2759,7 @@ namespace BBMusicPlayer
 
         private void SyncTaskbarAndTrayState()
         {
-            bool embedded = _pipeServer != null && _pipeServer.HasEmbeddedClient;
+            bool embedded = _settings.EmbedInTaskbar && _pipeServer != null && _pipeServer.HasEmbeddedClient;
             bool wantShowInTaskbar = !_hiddenToBackground && !embedded;
             bool wantTray = _hiddenToBackground && !embedded && !PipeControlServer.DisableInTests;
             if (_trayIcon != null && _trayIcon.Visible != wantTray)
@@ -2829,6 +2831,12 @@ namespace BBMusicPlayer
                     PushPipeState(true);
                     break;
                 }
+                case "set_embed":
+                    _settings.EmbedInTaskbar = value >= 0.5;
+                    AppStore.SaveSettings(_settings);
+                    SyncTaskbarAndTrayState();
+                    PushPipeState(true);
+                    break;
                 case "mute_toggle": ToggleMute(); break;
                 case "seek":
                     if (_playingTrack != null)
@@ -2868,13 +2876,14 @@ namespace BBMusicPlayer
                 delayActive = _delayActive,
                 delayRemainingSec = _delayActive ? Math.Max(0.0, (_delayEndUtc - DateTime.UtcNow).TotalSeconds) : 0.0,
                 delayEnabled = _settings.TrackDelay != null && _settings.TrackDelay.Enabled,
+                embedInTaskbar = _settings.EmbedInTaskbar,
             };
             _pipeSnapshot = snap;
 
             if (_pipeServer == null) return;
-            string key = string.Format("{0}|{1}|{2}|{3}|{4}|{5:0.00}|{6}|{7}|{8}",
+            string key = string.Format("{0}|{1}|{2}|{3}|{4}|{5:0.00}|{6}|{7}|{8}|{9}",
                 snap.visible, snap.playing, snap.paused, snap.title, snap.artist,
-                snap.volume, snap.muted, snap.delayActive, snap.delayEnabled);
+                snap.volume, snap.muted, snap.delayActive, snap.delayEnabled, snap.embedInTaskbar);
             DateTime now = DateTime.UtcNow;
             bool changed = key != _lastPipeKey;
             bool timedPush = (snap.playing || snap.delayActive) && (now - _lastPipePushUtc).TotalMilliseconds >= 400;

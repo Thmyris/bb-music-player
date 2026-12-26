@@ -461,6 +461,7 @@ internal static class TestRunner
                 Assert(readTask.Wait(1500), "Write-first read snapshot timed out");
                 string text = Encoding.UTF8.GetString(buf, 0, readTask.Result);
                 Assert(text.Contains("Loopback Song"), "Expected snapshot payload, got: " + text);
+                Assert(text.Contains("\"embedInTaskbar\":true"), "Expected embedInTaskbar flag in snapshot, got: " + text);
                 Assert(gotEmbedded.Wait(1500), "Server did not mark client embedded");
 
                 byte[] cmdBytes = Encoding.UTF8.GetBytes("{\"cmd\":\"next\"}\n");
