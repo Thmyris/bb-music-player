@@ -21,7 +21,7 @@ AppVersion={#MyAppVersion}
 ; "<Name> v1.2" in Add or Remove Programs and in Setup (Inno's default is "<Name> version 1.2").
 AppVerName={#MyAppName} v{#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-AppPublisherURL=https://github.com/Thmyris/bb-music-player-desktop
+AppPublisherURL=https://github.com/Thmyris/bb-music-player-win
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes

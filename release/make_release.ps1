@@ -2,7 +2,7 @@
 # assets). From one build:
 #   release\out\BBMusicPlayer-Portable.zip   a BBMusicPlayer folder with the app: unzip anywhere and run
 #   release\out\BBMusicPlayer-Setup.exe      the installer (Inno Setup 6, release\installer.iss)
-# then, when asked (or with -Publish), publishes both as GitHub release v<version> of Thmyris/bb-music-player-desktop,
+# then, when asked (or with -Publish), publishes both as GitHub release v<version> of Thmyris/bb-music-player-win,
 # which the app's updater finds. The release notes are the version's "## v<version> (date)"
 # section (or "## <version>") in CHANGELOG.md. make_release.bat runs this by double-click.
 #
@@ -15,7 +15,7 @@ $App = @{
     Name           = 'BarkBark Music Player'
     # The file names: BBMusicPlayer.exe, BBMusicPlayer-Setup.exe, BBMusicPlayer-Portable.zip.
     Short          = 'BBMusicPlayer'
-    Repo           = 'Thmyris/bb-music-player-desktop'
+    Repo           = 'Thmyris/bb-music-player-win'
     # Where the version is written (relative to the project root), and a regex whose first group is it.
     VersionFile    = 'src\App.cs'
     VersionPattern = 'Version = "([^"]+)"'
