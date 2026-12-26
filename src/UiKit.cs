@@ -151,7 +151,7 @@ namespace BBMusicPlayer
 
     public enum Glyph
     {
-        None, Prev, Next, Stop, Plus, Search, Music, Playlist,
+        None, Play, Pause, Prev, Next, Stop, Plus, Search, Music, Playlist,
         VolumeOff, VolumeLow, VolumeHigh,
         InOrder, Repeat, RepeatOne, Shuffle, ShuffleAlbums, Random,
     }
@@ -178,6 +178,13 @@ namespace BBMusicPlayer
                 pen.LineJoin = LineJoin.Round;
                 switch (glyph)
                 {
+                    case Glyph.Play:
+                        g.FillPolygon(br, new[] { P(4, 2.5f), P(13.5f, 8), P(4, 13.5f) });
+                        break;
+                    case Glyph.Pause:
+                        Gfx.FillRound(g, br, new RectangleF(P(3.5f, 3).X, P(3.5f, 3).Y, 3f * u, 10f * u), 0.8f * u);
+                        Gfx.FillRound(g, br, new RectangleF(P(9.5f, 3).X, P(9.5f, 3).Y, 3f * u, 10f * u), 0.8f * u);
+                        break;
                     case Glyph.Prev:
                         Gfx.FillRound(g, br, new RectangleF(P(2.5f, 3).X, P(2.5f, 3).Y, 2.2f * u, 10f * u), 0.8f * u);
                         g.FillPolygon(br, new[] { P(13.5f, 3), P(13.5f, 13), P(5.5f, 8) });
@@ -415,98 +422,6 @@ namespace BBMusicPlayer
         }
     }
 
-    /// <summary>Generated "album art" tile: a gradient square with the album/artist initials.</summary>
-    internal static class ArtPainter
-    {
-        private static readonly Color[] Hues =
-        {
-            Color.FromArgb(192, 38, 211),
-            Color.FromArgb(124, 58, 237),
-            Color.FromArgb(219, 39, 119),
-            Color.FromArgb(79, 70, 229),
-            Color.FromArgb(147, 51, 234),
-            Color.FromArgb(225, 29, 72),
-            Color.FromArgb(37, 99, 235),
-        };
-
-        public static void Paint(Graphics g, Rectangle r, Track track)
-        {
-            if (r.Width <= 2 || r.Height <= 2) return;
-            var old = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            float radius = Math.Max(4f, r.Width * 0.16f);
-
-            if (track == null)
-            {
-                using (var b = new LinearGradientBrush(r, UiPalette.BgHover, UiPalette.BgSurfaceAlt, 45f))
-                    Gfx.FillRound(g, b, r, radius);
-                float gs = r.Width * 0.42f;
-                GlyphPainter.Draw(g, Glyph.Music, new RectangleF(r.X + (r.Width - gs) / 2f, r.Y + (r.Height - gs) / 2f, gs, gs), UiPalette.TextMuted);
-                g.SmoothingMode = old;
-                return;
-            }
-
-            string seed = !string.IsNullOrWhiteSpace(track.Album) ? track.Album
-                : (!string.IsNullOrWhiteSpace(track.Artist) ? track.Artist : track.DisplayTitle);
-            seed = seed ?? "";
-            int hash = 17;
-            foreach (char ch in seed.ToLowerInvariant()) hash = unchecked(hash * 31 + ch);
-            hash = hash & 0x7fffffff;
-            Color c1 = Hues[hash % Hues.Length];
-            Color c2 = Hues[(hash / 7 + 1) % Hues.Length];
-            if (c1 == c2) c2 = Hues[(hash + 3) % Hues.Length];
-
-            using (var b = new LinearGradientBrush(r, c1, Gfx.Mix(c2, Color.Black, 0.25f), 50f))
-                Gfx.FillRound(g, b, r, radius);
-            using (var gloss = new LinearGradientBrush(r, Color.FromArgb(60, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                Gfx.FillRound(g, gloss, new RectangleF(r.X, r.Y, r.Width, r.Height * 0.55f), radius);
-
-            string initials = Initials(seed);
-            using (var f = new Font("Segoe UI Semibold", Math.Max(6f, r.Height * 0.34f), FontStyle.Regular, GraphicsUnit.Pixel))
-                TextRenderer.DrawText(g, initials, f, r, Color.White,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-            g.SmoothingMode = old;
-        }
-
-        private static string Initials(string s)
-        {
-            var parts = s.Split(new[] { ' ', '-', '_', '.', '(', '[' }, StringSplitOptions.RemoveEmptyEntries);
-            string res = "";
-            foreach (var p in parts)
-            {
-                char c = p[0];
-                if (!char.IsLetterOrDigit(c)) continue;
-                res += char.ToUpperInvariant(c);
-                if (res.Length == 2) break;
-            }
-            return res.Length > 0 ? res : "\u266A";
-        }
-    }
-
-    public sealed class ArtTile : Control
-    {
-        private Track _track;
-
-        public ArtTile()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
-                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            Size = new Size(Gfx.S(56), Gfx.S(56));
-        }
-
-        public void SetTrack(Track t)
-        {
-            _track = t;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            ArtPainter.Paint(e.Graphics, new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), _track);
-        }
-    }
-
     /// <summary>Rounded search field with a magnifier icon and a placeholder hint.</summary>
     public sealed class SearchField : Control
     {
@@ -579,165 +494,6 @@ namespace BBMusicPlayer
             int gs = Gfx.S(14);
             GlyphPainter.Draw(g, Glyph.Search, new RectangleF(Gfx.S(13), (ClientSize.Height - gs) / 2f, gs, gs),
                 Box.Focused ? UiPalette.AccentBright : UiPalette.TextMuted);
-        }
-    }
-
-    /// <summary>Sidebar playlist entry: icon, name and a track-count badge.</summary>
-    public sealed class SidebarItem : Control
-    {
-        private bool _hover;
-        private bool _selected;
-        private int _count;
-        private readonly Font _font = new Font("Segoe UI", 9.5f);
-        private readonly Font _boldFont = new Font("Segoe UI Semibold", 9.5f);
-        private readonly Font _badgeFont = new Font("Segoe UI", 7.75f);
-
-        public bool Selected
-        {
-            get { return _selected; }
-            set { _selected = value; Invalidate(); }
-        }
-
-        public int Count
-        {
-            get { return _count; }
-            set { _count = value; Invalidate(); }
-        }
-
-        public SidebarItem()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Selectable, false);
-            BackColor = UiPalette.BgSidebar;
-            Height = Gfx.S(38);
-            Cursor = Cursors.Hand;
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; Invalidate(); }
-        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new RectangleF(0, Gfx.S(2), ClientSize.Width - 1, ClientSize.Height - Gfx.S(4));
-            if (_selected || _hover)
-            {
-                using (var b = new SolidBrush(_selected ? UiPalette.BgSelected : UiPalette.BgHover))
-                    Gfx.FillRound(g, b, r, Gfx.S(8));
-            }
-            if (_selected)
-            {
-                using (var b = new SolidBrush(UiPalette.Accent))
-                    Gfx.FillRound(g, b, new RectangleF(r.X + Gfx.S(2), r.Y + Gfx.S(9), Gfx.S(3), r.Height - Gfx.S(18)), Gfx.S(1.5f));
-            }
-
-            int gs = Gfx.S(15);
-            GlyphPainter.Draw(g, Glyph.Playlist, new RectangleF(Gfx.S(14), (ClientSize.Height - gs) / 2f, gs, gs),
-                _selected ? UiPalette.AccentBright : UiPalette.TextMuted);
-
-            string badge = _count.ToString();
-            int badgeW = Math.Max(Gfx.S(24), TextRenderer.MeasureText(badge, _badgeFont).Width + Gfx.S(8));
-            int badgeH = Gfx.S(18);
-            var badgeR = new RectangleF(ClientSize.Width - badgeW - Gfx.S(10), (ClientSize.Height - badgeH) / 2f, badgeW, badgeH);
-            using (var b = new SolidBrush(_selected ? Color.FromArgb(70, UiPalette.Accent) : UiPalette.BgSurfaceAlt))
-                Gfx.FillRound(g, b, badgeR, badgeH / 2f);
-            TextRenderer.DrawText(g, badge, _badgeFont, Rectangle.Round(badgeR),
-                _selected ? UiPalette.TextHeading : UiPalette.TextMuted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-
-            int textX = Gfx.S(40);
-            TextRenderer.DrawText(g, Text, _selected ? _boldFont : _font,
-                new Rectangle(textX, 0, (int)badgeR.X - textX - Gfx.S(6), ClientSize.Height),
-                _selected ? UiPalette.TextHeading : UiPalette.TextPrimary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                _font.Dispose();
-                _boldFont.Dispose();
-                _badgeFont.Dispose();
-            }
-            base.Dispose(disposing);
-        }
-    }
-
-    /// <summary>
-    /// Playlist header above the track table: soft accent glow, playlist name, stats line,
-    /// and room on the right for the spectrum visualizer.
-    /// </summary>
-    public sealed class HeroPanel : Panel
-    {
-        private string _title = "";
-        private string _subtitle = "";
-        private readonly Font _overFont = new Font("Segoe UI Semibold", 7.75f);
-        private readonly Font _titleFont = new Font("Segoe UI Semibold", 20f);
-        private readonly Font _subFont = new Font("Segoe UI", 9f);
-        private LinearGradientBrush _bg;
-        private int _bgHeight = -1;
-
-        public int TextRight { get; set; }
-
-        public string Title
-        {
-            get { return _title; }
-            set { if (_title != value) { _title = value ?? ""; Invalidate(false); } }
-        }
-
-        public string Subtitle
-        {
-            get { return _subtitle; }
-            set { if (_subtitle != value) { _subtitle = value ?? ""; Invalidate(false); } }
-        }
-
-        public HeroPanel()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = UiPalette.BgWindow;
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            int h = Math.Max(2, ClientSize.Height);
-            if (_bg == null || _bgHeight != h)
-            {
-                if (_bg != null) _bg.Dispose();
-                _bg = new LinearGradientBrush(new Rectangle(0, 0, 10, h),
-                    Gfx.Mix(UiPalette.BgWindow, UiPalette.Accent, 0.13f), UiPalette.BgWindow, 90f);
-                _bgHeight = h;
-            }
-            e.Graphics.FillRectangle(_bg, ClientRectangle);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            int x = Gfx.S(24);
-            int right = TextRight > 0 ? TextRight : ClientSize.Width - Gfx.S(16);
-            int w = Math.Max(40, right - x);
-            TextRenderer.DrawText(g, "PLAYLIST", _overFont, new Rectangle(x, Gfx.S(16), w, Gfx.S(16)), UiPalette.AccentBright,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, _title, _titleFont, new Rectangle(x - Gfx.S(2), Gfx.S(32), w, Gfx.S(42)), UiPalette.TextHeading,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, _subtitle, _subFont, new Rectangle(x, Gfx.S(74), w, Gfx.S(20)), UiPalette.TextSecondary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                if (_bg != null) _bg.Dispose();
-                _overFont.Dispose();
-                _titleFont.Dispose();
-                _subFont.Dispose();
-            }
-            base.Dispose(disposing);
         }
     }
 }

@@ -4,7 +4,7 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.2)
 
-- **Fresh new look:** playlist header with name, track count and total length, spectrum visualizer beside it, playlist sidebar with track counts, generated cover art for the playing song, crisp vector buttons, and a rounded search box.
+- **foobar2000-style layout:** transport buttons and playback order in the top bar, a full-width seek bar with volume, a spectrum with a dB grid next to a Name / Value properties panel, playlist tabs, and a dense one-line track list with resizable, sortable columns and a status bar.
 - **Built-in title bar:** the Windows title bar is gone; the dark header now holds the window buttons and drags the window, while snapping, resizing and the shadow still work.
 
 ## v0.2 (2026-12-26)
