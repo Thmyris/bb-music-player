@@ -17,21 +17,25 @@ namespace BBMusicPlayer
         private readonly List<Playlist> _playlists;
         private readonly Random _rng = new Random();
 
-        private readonly SpectrumAnalyzerControl _bigSpectrum = new SpectrumAnalyzerControl();
-        private readonly MiniSpectrumControl _miniSpectrum = new MiniSpectrumControl();
-        private readonly FoobarVolumeControl _volumeCtrl = new FoobarVolumeControl();
-        private readonly FoobarSeekBar _seekBar = new FoobarSeekBar();
-        private readonly MetadataPanel _metadataPanel = new MetadataPanel();
+        private readonly SpectrumAnalyzerControl _spectrum = new SpectrumAnalyzerControl();
+        private readonly ModernVolumeSlider _volumeCtrl = new ModernVolumeSlider();
+        private readonly ModernSeekBar _seekBar = new ModernSeekBar();
+        private readonly CirclePlayButton _playBtn = new CirclePlayButton();
+        private readonly TrackInfoCard _trackInfo = new TrackInfoCard();
         private readonly VirtualPlaylistView _playlistView = new VirtualPlaylistView();
-        private readonly ComboBox _orderCombo = new ComboBox();
-        private readonly FlowLayoutPanel _tabStrip = new FlowLayoutPanel();
+        private readonly FlowLayoutPanel _playlistListPanel = new FlowLayoutPanel();
         private readonly TextBox _searchBox = new TextBox();
-        private readonly Panel _searchBar = new Panel();
-        private readonly StatusStrip _statusStrip = new StatusStrip();
-        private readonly ToolStripStatusLabel _statusLeft = new ToolStripStatusLabel();
-        private readonly ToolStripStatusLabel _statusRg = new ToolStripStatusLabel();
-        private readonly SplitContainer _mainSplit = new SplitContainer();
-        private readonly SplitContainer _topSplit = new SplitContainer();
+
+        private readonly Label _nowTitle = new Label();
+        private readonly Label _nowSub = new Label();
+        private readonly Label _timeLeft = new Label();
+        private readonly Label _timeRight = new Label();
+        private readonly Label _volPct = new Label();
+        private readonly Button _orderBtn = new Button();
+        private readonly Button _rgPillBtn = new Button();
+        private readonly Label _statusBanner = new Label();
+        private readonly Panel _spectrumHost = new Panel();
+
         private readonly System.Windows.Forms.Timer _uiTimer = new System.Windows.Forms.Timer();
         private readonly ContextMenuStrip _trackMenu = new ContextMenuStrip();
 
@@ -47,35 +51,35 @@ namespace BBMusicPlayer
 
         public MainForm()
         {
-            Theme.Current = Theme.DarkOnly(Color.FromArgb(192, 38, 211));
+            Theme.Current = Theme.DarkOnly(UiPalette.Accent);
             _settings = AppStore.LoadSettings();
             _playlists = AppStore.LoadPlaylists();
             _activePlaylistIdx = Math.Max(0, Math.Min(_playlists.Count - 1, _settings.ActivePlaylistIndex));
 
             Text = App.Name;
             StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(Math.Max(780, _settings.WindowWidth), Math.Max(520, _settings.WindowHeight));
-            MinimumSize = new Size(760, 480);
-            BackColor = SystemColors.Control;
+            Size = new Size(Math.Max(880, _settings.WindowWidth), Math.Max(580, _settings.WindowHeight));
+            MinimumSize = new Size(820, 520);
+            BackColor = UiPalette.BgWindow;
+            ForeColor = UiPalette.TextPrimary;
+            Font = new Font("Segoe UI", 9f);
             KeyPreview = true;
 
-            try
-            {
-                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            }
-            catch { }
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             BuildLayout();
             BuildTrackContextMenu();
             WireEvents();
 
             _volumeCtrl.Value = _settings.Volume;
-            _orderCombo.SelectedIndex = Math.Max(0, Math.Min(_orderCombo.Items.Count - 1, (int)_settings.Order));
-            RefreshTabStrip();
+            _volPct.Text = ((int)Math.Round(_settings.Volume * 100)) + "%";
+            UpdateOrderButtonText();
+            RefreshSidebarPlaylists();
             RefreshPlaylistView();
             UpdateGainAndStatus();
 
-            // 60 FPS lightweight timer for spectrum + seek bar updates (only repaints when playing/changed)
+            HandleCreated += (s, e) => Theme.Current.ApplyTitleBar(Handle);
+
             _uiTimer.Interval = 33;
             _uiTimer.Tick += OnUiTick;
             _uiTimer.Start();
@@ -83,13 +87,18 @@ namespace BBMusicPlayer
 
         private void BuildLayout()
         {
-            // --- Top Row 1: Menu + Transport + Mini Spectrum + Wedge Volume + Order ---
-            var topRow1 = new Panel
+            // --- 1. Top Header Bar (dark MenuStrip + Search box) ---
+            var headerBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 30,
-                BackColor = Color.FromArgb(248, 248, 248),
-                Padding = new Padding(4, 2, 6, 2),
+                Height = 40,
+                BackColor = UiPalette.BgSurface,
+                Padding = new Padding(8, 6, 12, 6),
+            };
+            headerBar.Paint += (s, e) =>
+            {
+                using (var p = new Pen(UiPalette.Border))
+                    e.Graphics.DrawLine(p, 0, headerBar.Height - 1, headerBar.Width, headerBar.Height - 1);
             };
 
             var menu = new MenuStrip
@@ -97,195 +106,314 @@ namespace BBMusicPlayer
                 Dock = DockStyle.Left,
                 LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow,
                 AutoSize = false,
-                Width = 345,
+                Width = 420,
                 CanOverflow = false,
-                BackColor = Color.FromArgb(248, 248, 248),
-                Padding = new Padding(2, 2, 0, 0),
+                BackColor = UiPalette.BgSurface,
+                ForeColor = UiPalette.TextPrimary,
+                Renderer = Theme.Current.MenuRenderer(),
+                Padding = new Padding(0, 2, 0, 0),
             };
             foreach (var item in BuildMenuItems())
             {
-                item.Padding = new Padding(3, 1, 3, 1);
+                item.ForeColor = UiPalette.TextPrimary;
+                item.Padding = new Padding(6, 2, 6, 2);
                 menu.Items.Add(item);
             }
 
-            var transportPanel = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Left,
-                AutoSize = true,
-                WrapContents = false,
-                BackColor = Color.Transparent,
-                Padding = new Padding(4, 1, 4, 0),
-                Margin = Padding.Empty,
-            };
-            transportPanel.Controls.Add(MakeSeparator());
-            transportPanel.Controls.Add(MakeTransportButton("\u25A0", "Stop", () => StopPlayback()));
-            transportPanel.Controls.Add(MakeTransportButton("\u25B6", "Play", () => PlayOrResume()));
-            transportPanel.Controls.Add(MakeTransportButton("\u275A\u275A", "Pause / Resume", () => TogglePause()));
-            transportPanel.Controls.Add(MakeTransportButton("\u23EE", "Previous", () => PlayPrevious()));
-            transportPanel.Controls.Add(MakeTransportButton("\u23ED", "Next", () => PlayNext(false)));
-            transportPanel.Controls.Add(MakeTransportButton("\u21C4", "Random track", () => PlayRandomTrack()));
-            transportPanel.Controls.Add(MakeSeparator());
-
-            _miniSpectrum.Margin = new Padding(4, 1, 4, 0);
-            transportPanel.Controls.Add(_miniSpectrum);
-            transportPanel.Controls.Add(MakeSeparator());
-
-            _volumeCtrl.Margin = new Padding(4, 1, 4, 0);
-            transportPanel.Controls.Add(_volumeCtrl);
-
-            var orderPanel = new FlowLayoutPanel
+            var searchWrap = new Panel
             {
                 Dock = DockStyle.Right,
-                AutoSize = true,
-                WrapContents = false,
-                BackColor = Color.Transparent,
-                Padding = new Padding(2, 2, 0, 0),
+                Width = 240,
+                BackColor = UiPalette.BgWindow,
+                Padding = new Padding(8, 4, 8, 4),
             };
-            orderPanel.Controls.Add(MakeSeparator());
-            orderPanel.Controls.Add(new Label
+            searchWrap.Paint += (s, e) =>
             {
-                Text = "Order:",
-                AutoSize = true,
-                Margin = new Padding(4, 4, 4, 0),
-                ForeColor = Color.FromArgb(40, 40, 40),
-            });
-            _orderCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-            _orderCombo.Width = 128;
-            _orderCombo.Margin = new Padding(0, 1, 0, 0);
-            foreach (PlaybackOrder ord in Enum.GetValues(typeof(PlaybackOrder)))
+                using (var p = new Pen(UiPalette.Border))
+                    e.Graphics.DrawRectangle(p, 0, 0, searchWrap.Width - 1, searchWrap.Height - 1);
+            };
+            _searchBox.Dock = DockStyle.Fill;
+            _searchBox.BorderStyle = BorderStyle.None;
+            _searchBox.BackColor = UiPalette.BgWindow;
+            _searchBox.ForeColor = UiPalette.TextHeading;
+            _searchBox.Font = new Font("Segoe UI", 9f);
+            var searchHint = new Label
             {
-                _orderCombo.Items.Add(AppStore.OrderLabel(ord));
-            }
-            orderPanel.Controls.Add(_orderCombo);
+                Text = "Search library (Ctrl+F)",
+                Dock = DockStyle.Fill,
+                ForeColor = UiPalette.TextMuted,
+                BackColor = UiPalette.BgWindow,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Cursor = Cursors.IBeam,
+            };
+            searchHint.Click += (s, e) => { searchHint.Visible = false; _searchBox.Focus(); };
+            _searchBox.GotFocus += (s, e) => { searchHint.Visible = false; };
+            _searchBox.LostFocus += (s, e) => { searchHint.Visible = string.IsNullOrEmpty(_searchBox.Text); };
+            _searchBox.TextChanged += (s, e) => { searchHint.Visible = string.IsNullOrEmpty(_searchBox.Text) && !_searchBox.Focused; };
+            searchWrap.Controls.Add(_searchBox);
+            searchWrap.Controls.Add(searchHint);
+            searchHint.BringToFront();
 
-            // Add in Dock order: Right first, then Left
-            topRow1.Controls.Add(orderPanel);
-            topRow1.Controls.Add(transportPanel);
-            topRow1.Controls.Add(menu);
+            _statusBanner.Dock = DockStyle.Fill;
+            _statusBanner.ForeColor = UiPalette.TextMuted;
+            _statusBanner.TextAlign = ContentAlignment.MiddleCenter;
+            _statusBanner.AutoEllipsis = true;
+            _statusBanner.Text = "";
 
-            // --- Top Row 2: Full-width Seek Bar ---
-            var topRow2 = new Panel
+            headerBar.Controls.Add(_statusBanner);
+            headerBar.Controls.Add(searchWrap);
+            headerBar.Controls.Add(menu);
+
+            // --- 2. Bottom Pinned Player Dock (88px) ---
+            var bottomDock = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 88,
+                BackColor = UiPalette.BgSurface,
+            };
+            bottomDock.Paint += (s, e) =>
+            {
+                using (var p = new Pen(UiPalette.Border))
+                    e.Graphics.DrawLine(p, 0, 0, bottomDock.Width, 0);
+            };
+
+            // Seek bar row at top of dock
+            var seekRow = new Panel
             {
                 Dock = DockStyle.Top,
                 Height = 22,
-                BackColor = Color.FromArgb(245, 245, 245),
-                Padding = new Padding(4, 1, 4, 2),
+                BackColor = UiPalette.BgSurface,
+                Padding = new Padding(10, 4, 10, 0),
             };
+            _timeLeft.Dock = DockStyle.Left;
+            _timeLeft.Width = 48;
+            _timeLeft.Text = "0:00";
+            _timeLeft.ForeColor = UiPalette.TextMuted;
+            _timeLeft.Font = new Font("Segoe UI", 8f);
+            _timeLeft.TextAlign = ContentAlignment.MiddleRight;
+
+            _timeRight.Dock = DockStyle.Right;
+            _timeRight.Width = 48;
+            _timeRight.Text = "0:00";
+            _timeRight.ForeColor = UiPalette.TextMuted;
+            _timeRight.Font = new Font("Segoe UI", 8f);
+            _timeRight.TextAlign = ContentAlignment.MiddleLeft;
+
             _seekBar.Dock = DockStyle.Fill;
-            topRow2.Controls.Add(_seekBar);
+            seekRow.Controls.Add(_seekBar);
+            seekRow.Controls.Add(_timeLeft);
+            seekRow.Controls.Add(_timeRight);
 
-            // --- Middle + Bottom SplitContainer ---
-            _mainSplit.Dock = DockStyle.Fill;
-            _mainSplit.Orientation = Orientation.Horizontal;
-            _mainSplit.SplitterWidth = 4;
-            _mainSplit.BackColor = Color.FromArgb(230, 230, 230);
+            // 3-column controls row below seek bar
+            var controlsGrid = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 3,
+                RowCount = 1,
+                BackColor = UiPalette.BgSurface,
+                Padding = new Padding(14, 4, 14, 8),
+            };
+            controlsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
+            controlsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
+            controlsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
+            controlsGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-            // Middle Left (Spectrum) | Right (Metadata)
-            _topSplit.Dock = DockStyle.Fill;
-            _topSplit.Orientation = Orientation.Vertical;
-            _topSplit.SplitterWidth = 4;
-            _topSplit.BackColor = Color.FromArgb(230, 230, 230);
+            // Left: Now Playing info
+            var nowBox = new Panel { Dock = DockStyle.Fill, BackColor = UiPalette.BgSurface };
+            _nowTitle.Dock = DockStyle.Top;
+            _nowTitle.Height = 24;
+            _nowTitle.Text = "Ready to play";
+            _nowTitle.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+            _nowTitle.ForeColor = UiPalette.TextHeading;
+            _nowTitle.AutoEllipsis = true;
+            _nowTitle.TextAlign = ContentAlignment.BottomLeft;
 
-            _bigSpectrum.Dock = DockStyle.Fill;
-            _metadataPanel.Dock = DockStyle.Fill;
-            _topSplit.Panel1.Controls.Add(_bigSpectrum);
-            _topSplit.Panel2.Controls.Add(_metadataPanel);
-            _mainSplit.Panel1.Controls.Add(_topSplit);
+            _nowSub.Dock = DockStyle.Top;
+            _nowSub.Height = 20;
+            _nowSub.Text = "Add music or drop files anywhere";
+            _nowSub.Font = new Font("Segoe UI", 8.5f);
+            _nowSub.ForeColor = UiPalette.TextMuted;
+            _nowSub.AutoEllipsis = true;
+            _nowSub.TextAlign = ContentAlignment.TopLeft;
 
-            // Bottom: Playlist Tabs + optional Search bar + VirtualPlaylistView
-            var tabBarHost = new Panel
+            nowBox.Controls.Add(_nowSub);
+            nowBox.Controls.Add(_nowTitle);
+
+            // Center: Pinned Transport buttons
+            var centerWrap = new Panel { Dock = DockStyle.Fill, BackColor = UiPalette.BgSurface };
+            var transportFlow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                WrapContents = false,
+                BackColor = UiPalette.BgSurface,
+            };
+            _orderBtn.AutoSize = true;
+            _orderBtn.MinimumSize = new Size(64, 28);
+            _orderBtn.FlatStyle = FlatStyle.Flat;
+            _orderBtn.BackColor = UiPalette.BgSurfaceAlt;
+            _orderBtn.ForeColor = UiPalette.TextMuted;
+            _orderBtn.Font = new Font("Segoe UI", 8f);
+            _orderBtn.FlatAppearance.BorderColor = UiPalette.Border;
+            _orderBtn.Margin = new Padding(0, 8, 8, 0);
+            _orderBtn.Cursor = Cursors.Hand;
+            _orderBtn.Click += (s, e) => CyclePlaybackOrder();
+
+            var prevBtn = MakeIconBtn("\u23EE", "Previous (Ctrl+Left)", () => PlayPrevious());
+            var stopBtn = MakeIconBtn("\u25A0", "Stop", () => StopPlayback());
+            var nextBtn = MakeIconBtn("\u23ED", "Next (Ctrl+Right)", () => PlayNext(false));
+            _playBtn.Margin = new Padding(6, 2, 6, 0);
+            _playBtn.Click += (s, e) => { if (_engine.IsActive) TogglePause(); else PlayOrResume(); };
+
+            transportFlow.Controls.Add(_orderBtn);
+            transportFlow.Controls.Add(prevBtn);
+            transportFlow.Controls.Add(_playBtn);
+            transportFlow.Controls.Add(nextBtn);
+            transportFlow.Controls.Add(stopBtn);
+            centerWrap.Controls.Add(transportFlow);
+            centerWrap.Resize += (s, e) =>
+            {
+                transportFlow.Location = new Point(
+                    Math.Max(0, (centerWrap.Width - transportFlow.Width) / 2),
+                    Math.Max(0, (centerWrap.Height - transportFlow.Height) / 2));
+            };
+
+            // Right: ReplayGain pill + Volume slider
+            var rightWrap = new Panel { Dock = DockStyle.Fill, BackColor = UiPalette.BgSurface };
+            var rightFlow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                WrapContents = false,
+                BackColor = UiPalette.BgSurface,
+            };
+            _rgPillBtn.AutoSize = true;
+            _rgPillBtn.Height = 26;
+            _rgPillBtn.FlatStyle = FlatStyle.Flat;
+            _rgPillBtn.BackColor = UiPalette.BgSurfaceAlt;
+            _rgPillBtn.ForeColor = UiPalette.AccentBright;
+            _rgPillBtn.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
+            _rgPillBtn.FlatAppearance.BorderColor = UiPalette.Border;
+            _rgPillBtn.Margin = new Padding(0, 10, 10, 0);
+            _rgPillBtn.Cursor = Cursors.Hand;
+            _rgPillBtn.Click += (s, e) => OpenReplayGainDialog();
+
+            _volumeCtrl.Margin = new Padding(0, 11, 4, 0);
+            _volPct.AutoSize = true;
+            _volPct.ForeColor = UiPalette.TextMuted;
+            _volPct.Font = new Font("Segoe UI", 8f);
+            _volPct.Margin = new Padding(0, 15, 0, 0);
+
+            rightFlow.Controls.Add(_rgPillBtn);
+            rightFlow.Controls.Add(_volumeCtrl);
+            rightFlow.Controls.Add(_volPct);
+            rightWrap.Controls.Add(rightFlow);
+            rightWrap.Resize += (s, e) =>
+            {
+                rightFlow.Location = new Point(
+                    Math.Max(0, rightWrap.Width - rightFlow.Width),
+                    Math.Max(0, (rightWrap.Height - rightFlow.Height) / 2));
+            };
+
+            controlsGrid.Controls.Add(nowBox, 0, 0);
+            controlsGrid.Controls.Add(centerWrap, 1, 0);
+            controlsGrid.Controls.Add(rightWrap, 2, 0);
+
+            bottomDock.Controls.Add(controlsGrid);
+            bottomDock.Controls.Add(seekRow);
+
+            // --- 3. Left Sidebar (Playlists + Track Info) ---
+            var sidebar = new Panel
+            {
+                Dock = DockStyle.Left,
+                Width = 216,
+                BackColor = UiPalette.BgSidebar,
+            };
+            sidebar.Paint += (s, e) =>
+            {
+                using (var p = new Pen(UiPalette.Border))
+                    e.Graphics.DrawLine(p, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
+            };
+
+            var sideHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 25,
-                BackColor = Color.FromArgb(240, 240, 240),
+                Height = 36,
+                BackColor = UiPalette.BgSidebar,
+                Padding = new Padding(12, 8, 10, 4),
             };
-            _tabStrip.Dock = DockStyle.Fill;
-            _tabStrip.WrapContents = false;
-            _tabStrip.AutoScroll = false;
-            _tabStrip.Padding = new Padding(4, 2, 4, 0);
-            _tabStrip.BackColor = Color.Transparent;
-            tabBarHost.Controls.Add(_tabStrip);
-
-            _searchBar.Dock = DockStyle.Top;
-            _searchBar.Height = 28;
-            _searchBar.BackColor = Color.FromArgb(28, 28, 32);
-            _searchBar.Padding = new Padding(6, 3, 6, 3);
-            _searchBar.Visible = false;
-            var searchLbl = new Label
+            var plTitle = new Label
             {
-                Text = "Filter:",
+                Text = "PLAYLISTS",
                 Dock = DockStyle.Left,
-                Width = 44,
-                ForeColor = Color.FromArgb(200, 200, 210),
+                Width = 90,
+                ForeColor = UiPalette.TextMuted,
+                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleLeft,
             };
-            _searchBox.Dock = DockStyle.Fill;
-            _searchBox.BackColor = Color.FromArgb(16, 16, 18);
-            _searchBox.ForeColor = Color.White;
-            _searchBox.BorderStyle = BorderStyle.FixedSingle;
-            var closeSearch = new Button
+            var newPlBtn = new Button
             {
-                Text = "X",
+                Text = "+ New",
                 Dock = DockStyle.Right,
-                Width = 26,
+                Width = 68,
+                Padding = Padding.Empty,
                 FlatStyle = FlatStyle.Flat,
-                ForeColor = Color.White,
-                BackColor = Color.FromArgb(45, 45, 52),
+                BackColor = UiPalette.BgSurfaceAlt,
+                ForeColor = UiPalette.TextPrimary,
+                Font = new Font("Segoe UI", 8f),
+                Cursor = Cursors.Hand,
             };
-            closeSearch.Click += (s, e) => { _searchBox.Text = ""; _searchBar.Visible = false; _playlistView.Focus(); };
-            _searchBar.Controls.Add(_searchBox);
-            _searchBar.Controls.Add(searchLbl);
-            _searchBar.Controls.Add(closeSearch);
+            newPlBtn.FlatAppearance.BorderColor = UiPalette.Border;
+            newPlBtn.Click += (s, e) => CreateNewPlaylist();
+            sideHeader.Controls.Add(plTitle);
+            sideHeader.Controls.Add(newPlBtn);
+
+            _trackInfo.Dock = DockStyle.Bottom;
+            _trackInfo.Height = 162;
+
+            _playlistListPanel.Dock = DockStyle.Fill;
+            _playlistListPanel.FlowDirection = FlowDirection.TopDown;
+            _playlistListPanel.WrapContents = false;
+            _playlistListPanel.AutoScroll = true;
+            _playlistListPanel.BackColor = UiPalette.BgSidebar;
+            _playlistListPanel.Padding = new Padding(8, 4, 8, 4);
+
+            sidebar.Controls.Add(_playlistListPanel);
+            sidebar.Controls.Add(sideHeader);
+            sidebar.Controls.Add(_trackInfo);
+
+            // --- 4. Main Content (Collapsible Spectrum + VirtualPlaylistView) ---
+            var mainArea = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = UiPalette.BgWindow,
+            };
+
+            _spectrumHost.Dock = DockStyle.Top;
+            _spectrumHost.Height = 86;
+            _spectrumHost.BackColor = UiPalette.BgWindow;
+            _spectrumHost.Paint += (s, e) =>
+            {
+                using (var p = new Pen(UiPalette.Border))
+                    e.Graphics.DrawLine(p, 0, _spectrumHost.Height - 1, _spectrumHost.Width, _spectrumHost.Height - 1);
+            };
+            _spectrum.Dock = DockStyle.Fill;
+            _spectrumHost.Controls.Add(_spectrum);
 
             _playlistView.Dock = DockStyle.Fill;
-            _mainSplit.Panel2.Controls.Add(_playlistView);
-            _mainSplit.Panel2.Controls.Add(_searchBar);
-            _mainSplit.Panel2.Controls.Add(tabBarHost);
+            mainArea.Controls.Add(_playlistView);
+            mainArea.Controls.Add(_spectrumHost);
 
-            // --- Status Strip ---
-            _statusStrip.SizingGrip = true;
-            _statusStrip.BackColor = Color.FromArgb(245, 245, 245);
-            _statusLeft.Spring = true;
-            _statusLeft.TextAlign = ContentAlignment.MiddleLeft;
-            _statusLeft.Text = "Ready";
-            _statusRg.IsLink = false;
-            _statusRg.ForeColor = Color.FromArgb(130, 30, 150);
-            _statusRg.ToolTipText = "Click to configure ReplayGain";
-            _statusRg.Click += (s, e) => OpenReplayGainDialog();
-            _statusStrip.Items.Add(_statusLeft);
-            _statusStrip.Items.Add(_statusRg);
-
-            Controls.Add(_mainSplit);
-            Controls.Add(topRow2);
-            Controls.Add(topRow1);
-            Controls.Add(_statusStrip);
-
-            Load += (s, e) =>
-            {
-                try
-                {
-                    if (_mainSplit.Height > 320)
-                    {
-                        _mainSplit.Panel1MinSize = 110;
-                        _mainSplit.Panel2MinSize = 180;
-                        _mainSplit.SplitterDistance = Math.Max(110, Math.Min(_mainSplit.Height - 184, _settings.SplitterTopDistance));
-                    }
-                    if (_topSplit.Width > 420)
-                    {
-                        _topSplit.Panel1MinSize = 180;
-                        _topSplit.Panel2MinSize = 200;
-                        _topSplit.SplitterDistance = Math.Max(180, Math.Min(_topSplit.Width - 204, _settings.SplitterMidDistance));
-                    }
-                }
-                catch { }
-            };
+            // Add in proper Dock order: Fill first, then Left, Bottom, Top
+            Controls.Add(mainArea);
+            Controls.Add(sidebar);
+            Controls.Add(bottomDock);
+            Controls.Add(headerBar);
         }
 
         private ToolStripItem[] BuildMenuItems()
         {
             var mFile = new ToolStripMenuItem("File");
-            mFile.DropDownItems.Add("Add Files...", null, (s, e) => PromptAddFiles());
-            mFile.DropDownItems.Add("Add Folder...", null, (s, e) => PromptAddFolder());
+            mFile.DropDownItems.Add("Add Files... (Ctrl+O)", null, (s, e) => PromptAddFiles());
+            mFile.DropDownItems.Add("Add Folder... (Ctrl+D)", null, (s, e) => PromptAddFolder());
             mFile.DropDownItems.Add(new ToolStripSeparator());
             mFile.DropDownItems.Add("New Playlist", null, (s, e) => CreateNewPlaylist());
             mFile.DropDownItems.Add("Import Playlist (.m3u / .m3u8)...", null, (s, e) => ImportM3uPlaylist());
@@ -294,27 +422,26 @@ namespace BBMusicPlayer
             mFile.DropDownItems.Add("Exit", null, (s, e) => Close());
 
             var mEdit = new ToolStripMenuItem("Edit");
-            mEdit.DropDownItems.Add("Filter / Search (Ctrl+F)", null, (s, e) => ShowSearchBar());
+            mEdit.DropDownItems.Add("Search Library (Ctrl+F)", null, (s, e) => FocusSearchBox());
             mEdit.DropDownItems.Add("Remove Selected from Playlist (Del)", null, (s, e) => RemoveSelectedFromPlaylist());
             mEdit.DropDownItems.Add("Clear Current Playlist", null, (s, e) => ClearCurrentPlaylist());
 
             var mView = new ToolStripMenuItem("View");
-            var toggleSpectrum = new ToolStripMenuItem("Show Top Spectrum & Metadata") { Checked = true, CheckOnClick = true };
-            toggleSpectrum.CheckedChanged += (s, e) => { _mainSplit.Panel1Collapsed = !toggleSpectrum.Checked; };
-            mView.DropDownItems.Add(toggleSpectrum);
+            var toggleSpec = new ToolStripMenuItem("Show Spectrum Visualizer") { Checked = true, CheckOnClick = true };
+            toggleSpec.CheckedChanged += (s, e) => { _spectrumHost.Visible = toggleSpec.Checked; };
+            mView.DropDownItems.Add(toggleSpec);
 
             var mPlayback = new ToolStripMenuItem("Playback");
-            mPlayback.DropDownItems.Add("Play / Resume", null, (s, e) => PlayOrResume());
-            mPlayback.DropDownItems.Add("Pause", null, (s, e) => TogglePause());
+            mPlayback.DropDownItems.Add("Play / Pause (Space)", null, (s, e) => { if (_engine.IsActive) TogglePause(); else PlayOrResume(); });
             mPlayback.DropDownItems.Add("Stop", null, (s, e) => StopPlayback());
-            mPlayback.DropDownItems.Add("Previous", null, (s, e) => PlayPrevious());
-            mPlayback.DropDownItems.Add("Next", null, (s, e) => PlayNext(false));
+            mPlayback.DropDownItems.Add("Previous (Ctrl+Left)", null, (s, e) => PlayPrevious());
+            mPlayback.DropDownItems.Add("Next (Ctrl+Right)", null, (s, e) => PlayNext(false));
             mPlayback.DropDownItems.Add(new ToolStripSeparator());
             mPlayback.DropDownItems.Add("ReplayGain Settings & Scanner...", null, (s, e) => OpenReplayGainDialog());
 
             var mLibrary = new ToolStripMenuItem("Library");
-            mLibrary.DropDownItems.Add("Rescan Current Playlist Tags & ReplayGain", null, (s, e) => RefreshTagsForCurrentPlaylist());
-            mLibrary.DropDownItems.Add("Scan Missing ReplayGain (ffmpeg EBU R128)", null, (s, e) => StartReplayGainScan(false));
+            mLibrary.DropDownItems.Add("Refresh Tags & ReplayGain", null, (s, e) => RefreshTagsForCurrentPlaylist());
+            mLibrary.DropDownItems.Add("Scan Missing ReplayGain (ffmpeg)", null, (s, e) => StartReplayGainScan(false));
             mLibrary.DropDownItems.Add("Rescan All ReplayGain", null, (s, e) => StartReplayGainScan(true));
 
             var mHelp = new ToolStripMenuItem("Help");
@@ -323,7 +450,7 @@ namespace BBMusicPlayer
             {
                 MessageBox.Show(
                     this,
-                    App.Name + " v" + App.Version + "\n\nNative Windows foobar2000-style music player with ReplayGain 2.0 DSP and real-time FFT spectrum.",
+                    App.Name + " v" + App.Version + "\n\nNative dark Windows music player with ReplayGain 2.0 DSP, virtual playlists, and real-time FFT visualizer.",
                     "About " + App.Name,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -334,6 +461,7 @@ namespace BBMusicPlayer
 
         private void BuildTrackContextMenu()
         {
+            _trackMenu.Renderer = Theme.Current.MenuRenderer();
             _trackMenu.Items.Add("Play", null, (s, e) =>
             {
                 if (_playlistView.SelectedIndex >= 0) PlayVisibleIndex(_playlistView.SelectedIndex);
@@ -361,31 +489,22 @@ namespace BBMusicPlayer
             _volumeCtrl.VolumeChanged += v =>
             {
                 _settings.Volume = v;
+                _volPct.Text = ((int)Math.Round(v * 100)) + "%";
                 UpdateGainAndStatus();
-            };
-
-            _orderCombo.SelectedIndexChanged += (s, e) =>
-            {
-                if (_orderCombo.SelectedIndex >= 0)
-                {
-                    _settings.Order = (PlaybackOrder)_orderCombo.SelectedIndex;
-                    UpdateGainAndStatus();
-                }
             };
 
             _seekBar.SeekCommitted += posMs =>
             {
                 if (_playingTrack != null)
                 {
-                    try { _engine.Play(_playingTrack.FilePath, posMs); } catch { }
+                    try { _engine.Play(_playingTrack.FilePath, posMs); _playBtn.IsPlaying = true; } catch { }
                 }
             };
 
             _playlistView.TrackActivated += idx => PlayVisibleIndex(idx);
             _playlistView.SelectionChanged += idx =>
             {
-                var tr = _playlistView.SelectedTrack ?? _playingTrack;
-                _metadataPanel.SetTrack(tr);
+                _trackInfo.SetTrack(_playlistView.SelectedTrack ?? _playingTrack);
             };
             _playlistView.RemoveRequested += idx => RemoveSelectedFromPlaylist();
             _playlistView.FilesDropped += paths => AddPathsToCurrentPlaylist(paths);
@@ -401,7 +520,6 @@ namespace BBMusicPlayer
                 if (e.KeyCode == Keys.Escape)
                 {
                     _searchBox.Text = "";
-                    _searchBar.Visible = false;
                     _playlistView.Focus();
                     e.Handled = true;
                 }
@@ -419,43 +537,23 @@ namespace BBMusicPlayer
 
         private void OnGlobalKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Control && e.KeyCode == Keys.F)
-            {
-                ShowSearchBar();
-                e.Handled = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.O)
-            {
-                PromptAddFiles();
-                e.Handled = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.D)
-            {
-                PromptAddFolder();
-                e.Handled = true;
-            }
+            if (e.Control && e.KeyCode == Keys.F) { FocusSearchBox(); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.O) { PromptAddFiles(); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.D) { PromptAddFolder(); e.Handled = true; }
             else if (e.KeyCode == Keys.Space && !_searchBox.Focused)
             {
                 if (_engine.IsActive) TogglePause();
                 else PlayOrResume();
                 e.Handled = true;
             }
-            else if (e.Control && e.KeyCode == Keys.Right)
-            {
-                PlayNext(false);
-                e.Handled = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.Left)
-            {
-                PlayPrevious();
-                e.Handled = true;
-            }
+            else if (e.Control && e.KeyCode == Keys.Right) { PlayNext(false); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.Left) { PlayPrevious(); e.Handled = true; }
         }
 
         private void OnUiTick(object sender, EventArgs e)
         {
-            _bigSpectrum.UpdateFromEngine(_engine);
-            _miniSpectrum.UpdateFromEngine(_engine);
+            if (_spectrumHost.Visible)
+                _spectrum.UpdateFromEngine(_engine);
 
             if (_playingTrack != null && _engine.IsActive)
             {
@@ -463,22 +561,9 @@ namespace BBMusicPlayer
                 long dur = _playingTrack.DurationMs;
                 if (dur > 0 && pos > dur) pos = dur;
                 _seekBar.SetProgress(pos, dur);
-                if (!_scanRunning)
-                {
-                    _statusLeft.Text = BuildPlaybackStatusText(_playingTrack, pos);
-                }
+                _timeLeft.Text = AppStore.FormatDuration(pos);
+                _timeRight.Text = AppStore.FormatDuration(dur);
             }
-        }
-
-        private string BuildPlaybackStatusText(Track tr, long posMs)
-        {
-            var parts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(tr.Codec)) parts.Add(tr.Codec);
-            if (tr.BitrateKbps > 0) parts.Add(tr.BitrateKbps + " kbps");
-            if (tr.SampleRate > 0) parts.Add(tr.SampleRate + " Hz");
-            if (tr.Channels > 0) parts.Add(tr.Channels == 1 ? "mono" : (tr.Channels == 2 ? "stereo" : tr.Channels + " ch"));
-            parts.Add(AppStore.FormatDuration(posMs) + " / " + AppStore.FormatDuration(tr.DurationMs));
-            return string.Join(" | ", parts);
         }
 
         private Playlist ActivePlaylist
@@ -486,63 +571,54 @@ namespace BBMusicPlayer
             get { return _playlists[Math.Max(0, Math.Min(_playlists.Count - 1, _activePlaylistIdx))]; }
         }
 
-        private void RefreshTabStrip()
+        private void RefreshSidebarPlaylists()
         {
-            _tabStrip.SuspendLayout();
-            _tabStrip.Controls.Clear();
+            _playlistListPanel.SuspendLayout();
+            _playlistListPanel.Controls.Clear();
 
             for (int i = 0; i < _playlists.Count; i++)
             {
                 int idx = i;
                 var pl = _playlists[i];
                 bool active = (i == _activePlaylistIdx);
-                var btn = new Button
+
+                var row = new Button
                 {
-                    Text = pl.Name,
-                    AutoSize = true,
-                    Height = 22,
+                    Text = string.Format("{0}  ({1})", pl.Name, pl.Tracks.Count),
+                    Width = 192,
+                    Height = 32,
+                    TextAlign = ContentAlignment.MiddleLeft,
                     FlatStyle = FlatStyle.Flat,
-                    Margin = new Padding(0, 0, 2, 0),
-                    Padding = new Padding(6, 0, 6, 0),
-                    BackColor = active ? Color.White : Color.FromArgb(228, 228, 228),
-                    ForeColor = Color.FromArgb(25, 25, 25),
-                    Font = new Font("Segoe UI", 8.5f, active ? FontStyle.Regular : FontStyle.Regular),
+                    Margin = new Padding(0, 1, 0, 2),
+                    Padding = new Padding(8, 0, 6, 0),
+                    BackColor = active ? UiPalette.BgSelected : Color.Transparent,
+                    ForeColor = active ? UiPalette.TextHeading : UiPalette.TextPrimary,
+                    Font = new Font("Segoe UI", 9f, active ? FontStyle.Bold : FontStyle.Regular),
+                    Cursor = Cursors.Hand,
                 };
-                btn.FlatAppearance.BorderColor = active ? Color.FromArgb(170, 170, 170) : Color.FromArgb(205, 205, 205);
-                btn.Click += (s, e) =>
+                row.FlatAppearance.BorderSize = active ? 1 : 0;
+                row.FlatAppearance.BorderColor = UiPalette.Accent;
+                row.FlatAppearance.MouseOverBackColor = active ? UiPalette.BgSelected : UiPalette.BgHover;
+                row.Click += (s, e) =>
                 {
                     _activePlaylistIdx = idx;
                     _settings.ActivePlaylistIndex = idx;
-                    RefreshTabStrip();
+                    RefreshSidebarPlaylists();
                     RefreshPlaylistView();
                 };
-                btn.MouseUp += (s, e) =>
+                row.MouseUp += (s, e) =>
                 {
-                    if (e.Button == MouseButtons.Right) ShowTabContextMenu(idx, btn, e.Location);
+                    if (e.Button == MouseButtons.Right) ShowPlaylistMenu(idx, row, e.Location);
                 };
-                _tabStrip.Controls.Add(btn);
+                _playlistListPanel.Controls.Add(row);
             }
 
-            var addBtn = new Button
-            {
-                Text = "+",
-                Width = 24,
-                Height = 22,
-                FlatStyle = FlatStyle.Flat,
-                Margin = new Padding(2, 0, 0, 0),
-                BackColor = Color.FromArgb(232, 232, 232),
-                ForeColor = Color.FromArgb(40, 40, 40),
-            };
-            addBtn.FlatAppearance.BorderColor = Color.FromArgb(195, 195, 195);
-            addBtn.Click += (s, e) => CreateNewPlaylist();
-            _tabStrip.Controls.Add(addBtn);
-
-            _tabStrip.ResumeLayout();
+            _playlistListPanel.ResumeLayout();
         }
 
-        private void ShowTabContextMenu(int playlistIdx, Control anchor, Point pt)
+        private void ShowPlaylistMenu(int playlistIdx, Control anchor, Point pt)
         {
-            var menu = new ContextMenuStrip();
+            var menu = new ContextMenuStrip { Renderer = Theme.Current.MenuRenderer() };
             menu.Items.Add("Rename Playlist...", null, (s, e) => RenamePlaylist(playlistIdx));
             if (_playlists.Count > 1)
             {
@@ -550,7 +626,7 @@ namespace BBMusicPlayer
                 {
                     _playlists.RemoveAt(playlistIdx);
                     if (_activePlaylistIdx >= _playlists.Count) _activePlaylistIdx = _playlists.Count - 1;
-                    RefreshTabStrip();
+                    RefreshSidebarPlaylists();
                     RefreshPlaylistView();
                     AppStore.SavePlaylists(_playlists);
                 });
@@ -564,10 +640,10 @@ namespace BBMusicPlayer
             _playlists.Add(new Playlist
             {
                 Id = Guid.NewGuid().ToString("N").Substring(0, 10),
-                Name = "New Playlist (" + n + ")",
+                Name = "Playlist " + n,
             });
             _activePlaylistIdx = _playlists.Count - 1;
-            RefreshTabStrip();
+            RefreshSidebarPlaylists();
             RefreshPlaylistView();
             AppStore.SavePlaylists(_playlists);
         }
@@ -580,20 +656,48 @@ namespace BBMusicPlayer
                 dlg.Text = "Rename Playlist";
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterParent;
-                dlg.ClientSize = new Size(320, 104);
+                dlg.ClientSize = new Size(320, 108);
                 dlg.MaximizeBox = false;
                 dlg.MinimizeBox = false;
+                dlg.BackColor = UiPalette.BgSurface;
+                dlg.ForeColor = UiPalette.TextPrimary;
 
-                var tb = new TextBox { Text = _playlists[idx].Name, Location = new Point(12, 14), Width = 296 };
-                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(150, 56), Width = 75 };
-                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(233, 56), Width = 75 };
+                var tb = new TextBox
+                {
+                    Text = _playlists[idx].Name,
+                    Location = new Point(14, 16),
+                    Width = 292,
+                    BackColor = UiPalette.BgWindow,
+                    ForeColor = UiPalette.TextHeading,
+                    BorderStyle = BorderStyle.FixedSingle,
+                };
+                var ok = new Button
+                {
+                    Text = "Save",
+                    DialogResult = DialogResult.OK,
+                    Location = new Point(150, 60),
+                    Width = 74,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = UiPalette.Accent,
+                    ForeColor = Color.White,
+                };
+                var cancel = new Button
+                {
+                    Text = "Cancel",
+                    DialogResult = DialogResult.Cancel,
+                    Location = new Point(232, 60),
+                    Width = 74,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = UiPalette.BgSurfaceAlt,
+                    ForeColor = UiPalette.TextPrimary,
+                };
                 dlg.AcceptButton = ok;
                 dlg.CancelButton = cancel;
                 dlg.Controls.AddRange(new Control[] { tb, ok, cancel });
                 if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(tb.Text))
                 {
                     _playlists[idx].Name = tb.Text.Trim();
-                    RefreshTabStrip();
+                    RefreshSidebarPlaylists();
                     AppStore.SavePlaylists(_playlists);
                 }
             }
@@ -617,7 +721,31 @@ namespace BBMusicPlayer
 
             _playlistView.SetTracks(_visibleTracks, _playingTrack != null ? _playingTrack.Id : null);
             var sel = _playlistView.SelectedTrack ?? _playingTrack ?? (_visibleTracks.Count > 0 ? _visibleTracks[0] : null);
-            _metadataPanel.SetTrack(sel);
+            _trackInfo.SetTrack(sel);
+        }
+
+        private void CyclePlaybackOrder()
+        {
+            int next = ((int)_settings.Order + 1) % Enum.GetValues(typeof(PlaybackOrder)).Length;
+            _settings.Order = (PlaybackOrder)next;
+            UpdateOrderButtonText();
+            UpdateGainAndStatus();
+            AppStore.SaveSettings(_settings);
+        }
+
+        private void UpdateOrderButtonText()
+        {
+            switch (_settings.Order)
+            {
+                case PlaybackOrder.RepeatPlaylist: _orderBtn.Text = "Repeat All"; break;
+                case PlaybackOrder.RepeatTrack: _orderBtn.Text = "Repeat 1"; break;
+                case PlaybackOrder.Random: _orderBtn.Text = "Random"; break;
+                case PlaybackOrder.ShuffleTracks: _orderBtn.Text = "Shuffle"; break;
+                case PlaybackOrder.ShuffleAlbums: _orderBtn.Text = "Shuffle Alb"; break;
+                default: _orderBtn.Text = "In Order"; break;
+            }
+            bool active = _settings.Order != PlaybackOrder.Default;
+            _orderBtn.ForeColor = active ? UiPalette.AccentBright : UiPalette.TextMuted;
         }
 
         private void PlayVisibleIndex(int visibleIdx)
@@ -628,23 +756,58 @@ namespace BBMusicPlayer
             int realIdx = pl.Tracks.IndexOf(tr);
             if (realIdx < 0) realIdx = 0;
 
-            _playingPlaylistIdx = _activePlaylistIdx;
-            _playingTrackIdx = realIdx;
-            _playingTrack = tr;
+            PlayFromPlaylist(_activePlaylistIdx, realIdx, visibleIdx);
+        }
+
+        private void PlayFromPlaylist(int playlistIdx, int trackIdx, int? knownVisibleIdx = null)
+        {
+            if (playlistIdx < 0 || playlistIdx >= _playlists.Count) return;
+            var pl = _playlists[playlistIdx];
+            if (trackIdx < 0 || trackIdx >= pl.Tracks.Count) return;
+
+            _playingPlaylistIdx = playlistIdx;
+            _playingTrackIdx = trackIdx;
+            _playingTrack = pl.Tracks[trackIdx];
 
             UpdateGainAndStatus();
             try
             {
-                _engine.Play(tr.FilePath, 0);
-                _playlistView.SetPlayingTrack(tr.Id, false);
-                _playlistView.SelectedIndex = visibleIdx;
-                _metadataPanel.SetTrack(tr);
-                UpdateWindowTitle(tr);
+                _engine.Play(_playingTrack.FilePath, 0);
+                _playBtn.IsPlaying = true;
+                _playlistView.SetPlayingTrack(_playingTrack.Id, false);
+                if (playlistIdx == _activePlaylistIdx)
+                {
+                    int vis = knownVisibleIdx ?? _visibleTracks.IndexOf(_playingTrack);
+                    if (vis >= 0) _playlistView.SelectedIndex = vis;
+                }
+                _trackInfo.SetTrack(_playingTrack);
+                UpdateNowPlayingLabels(_playingTrack);
             }
             catch (Exception ex)
             {
-                _statusLeft.Text = "Playback error: " + ex.Message;
+                _statusBanner.Text = "Playback error: " + ex.Message;
             }
+        }
+
+        private void UpdateNowPlayingLabels(Track tr)
+        {
+            if (tr == null)
+            {
+                _nowTitle.Text = "Ready to play";
+                _nowSub.Text = "Add music or drop files anywhere";
+                Text = App.Name;
+                return;
+            }
+            _nowTitle.Text = tr.DisplayTitle;
+            var subParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(tr.Artist)) subParts.Add(tr.Artist);
+            if (!string.IsNullOrWhiteSpace(tr.Codec)) subParts.Add(tr.Codec);
+            if (tr.BitrateKbps > 0) subParts.Add(tr.BitrateKbps + " kbps");
+            if (tr.SampleRate > 0) subParts.Add((tr.SampleRate / 1000.0).ToString("0.#") + " kHz");
+            _nowSub.Text = subParts.Count > 0 ? string.Join(" \u2022 ", subParts) : tr.FilePath;
+
+            string prefix = string.IsNullOrWhiteSpace(tr.Artist) ? tr.DisplayTitle : (tr.Artist + " - " + tr.DisplayTitle);
+            Text = prefix + "  —  " + App.Name;
         }
 
         private void PlayOrResume()
@@ -652,6 +815,7 @@ namespace BBMusicPlayer
             if (_engine.IsPaused)
             {
                 _engine.Resume();
+                _playBtn.IsPlaying = true;
                 if (_playingTrack != null) _playlistView.SetPlayingTrack(_playingTrack.Id, false);
                 return;
             }
@@ -665,11 +829,13 @@ namespace BBMusicPlayer
             if (_engine.IsPaused)
             {
                 _engine.Resume();
+                _playBtn.IsPlaying = true;
                 if (_playingTrack != null) _playlistView.SetPlayingTrack(_playingTrack.Id, false);
             }
             else
             {
                 _engine.Pause();
+                _playBtn.IsPlaying = false;
                 if (_playingTrack != null) _playlistView.SetPlayingTrack(_playingTrack.Id, true);
             }
         }
@@ -677,9 +843,10 @@ namespace BBMusicPlayer
         private void StopPlayback()
         {
             _engine.Stop();
+            _playBtn.IsPlaying = false;
             _seekBar.SetProgress(0, _playingTrack != null ? _playingTrack.DurationMs : 0);
+            _timeLeft.Text = "0:00";
             _playlistView.SetPlayingTrack(null, false);
-            _statusLeft.Text = "Stopped";
             Text = App.Name;
         }
 
@@ -728,49 +895,6 @@ namespace BBMusicPlayer
             PlayFromPlaylist(_playingPlaylistIdx >= 0 ? _playingPlaylistIdx : _activePlaylistIdx, prevIdx);
         }
 
-        private void PlayRandomTrack()
-        {
-            var pl = ActivePlaylist;
-            if (pl.Tracks.Count == 0) return;
-            PlayFromPlaylist(_activePlaylistIdx, _rng.Next(pl.Tracks.Count));
-        }
-
-        private void PlayFromPlaylist(int playlistIdx, int trackIdx)
-        {
-            if (playlistIdx < 0 || playlistIdx >= _playlists.Count) return;
-            var pl = _playlists[playlistIdx];
-            if (trackIdx < 0 || trackIdx >= pl.Tracks.Count) return;
-
-            _playingPlaylistIdx = playlistIdx;
-            _playingTrackIdx = trackIdx;
-            _playingTrack = pl.Tracks[trackIdx];
-
-            UpdateGainAndStatus();
-            try
-            {
-                _engine.Play(_playingTrack.FilePath, 0);
-                _playlistView.SetPlayingTrack(_playingTrack.Id, false);
-                if (playlistIdx == _activePlaylistIdx)
-                {
-                    int vis = _visibleTracks.IndexOf(_playingTrack);
-                    if (vis >= 0) _playlistView.SelectedIndex = vis;
-                }
-                _metadataPanel.SetTrack(_playingTrack);
-                UpdateWindowTitle(_playingTrack);
-            }
-            catch (Exception ex)
-            {
-                _statusLeft.Text = "Playback error: " + ex.Message;
-            }
-        }
-
-        private void UpdateWindowTitle(Track tr)
-        {
-            if (tr == null) { Text = App.Name; return; }
-            string prefix = string.IsNullOrWhiteSpace(tr.Artist) ? tr.DisplayTitle : (tr.Artist + " - " + tr.DisplayTitle);
-            Text = prefix + "  [" + App.Name + "]";
-        }
-
         private void UpdateGainAndStatus()
         {
             bool isShuffle = _settings.Order == PlaybackOrder.Random ||
@@ -784,13 +908,16 @@ namespace BBMusicPlayer
 
             if (_settings.ReplayGain.Mode == ReplayGainMode.Off)
             {
-                _statusRg.Text = "RG: Off";
+                _rgPillBtn.Text = "RG Off";
+                _rgPillBtn.ForeColor = UiPalette.TextMuted;
             }
             else
             {
-                string clip = _currentAppliedGain.ClippingPrevented ? " (clip guard)" : "";
-                _statusRg.Text = string.Format("RG {0}: {1:+0.0;-0.0;+0.0} dB{2}",
-                    _currentAppliedGain.SourceLabel, _currentAppliedGain.EffectiveGainDb, clip);
+                string clip = _currentAppliedGain.ClippingPrevented ? " !" : "";
+                string src = _currentAppliedGain.SourceLabel == "No RG" ? "RG" : ("RG " + _currentAppliedGain.SourceLabel);
+                _rgPillBtn.Text = string.Format("{0}: {1:+0.0;-0.0;+0.0} dB{2}",
+                    src, _currentAppliedGain.EffectiveGainDb, clip);
+                _rgPillBtn.ForeColor = UiPalette.AccentBright;
             }
         }
 
@@ -798,11 +925,7 @@ namespace BBMusicPlayer
         {
             using (var dlg = new ReplayGainSettingsDialog(
                 _settings.ReplayGain,
-                () =>
-                {
-                    UpdateGainAndStatus();
-                    AppStore.SaveSettings(_settings);
-                },
+                () => { UpdateGainAndStatus(); AppStore.SaveSettings(_settings); },
                 forceRescan => StartReplayGainScan(forceRescan)))
             {
                 dlg.ShowDialog(this);
@@ -817,7 +940,7 @@ namespace BBMusicPlayer
                 .ToList();
             if (targets.Count == 0)
             {
-                _statusLeft.Text = "All tracks in playlist already have ReplayGain.";
+                _statusBanner.Text = "All tracks already have ReplayGain.";
                 return;
             }
 
@@ -831,20 +954,18 @@ namespace BBMusicPlayer
                     if (_scanCancel || IsDisposed) break;
                     done++;
                     int snap = done;
-                    SafeUi(() => _statusLeft.Text = string.Format("Scanning ReplayGain {0}/{1}: {2}", snap, targets.Count, tr.DisplayTitle));
+                    SafeUi(() => _statusBanner.Text = string.Format("Scanning RG {0}/{1}: {2}", snap, targets.Count, tr.DisplayTitle));
                     var rg = AudioTagReader.ScanTrackReplayGain(tr.FilePath);
-                    if (rg != null)
-                    {
-                        tr.ReplayGain = rg;
-                    }
+                    if (rg != null) tr.ReplayGain = rg;
                 }
                 _scanRunning = false;
                 SafeUi(() =>
                 {
                     AppStore.SavePlaylists(_playlists);
                     UpdateGainAndStatus();
-                    _metadataPanel.SetTrack(_playlistView.SelectedTrack ?? _playingTrack);
-                    _statusLeft.Text = string.Format("ReplayGain scan finished ({0} tracks).", done);
+                    _playlistView.Invalidate();
+                    _trackInfo.SetTrack(_playlistView.SelectedTrack ?? _playingTrack);
+                    _statusBanner.Text = string.Format("ReplayGain scan done ({0} tracks).", done);
                 });
             });
         }
@@ -853,7 +974,7 @@ namespace BBMusicPlayer
         {
             if (_scanRunning || tr == null) return;
             _scanRunning = true;
-            _statusLeft.Text = "Scanning ReplayGain: " + tr.DisplayTitle + "...";
+            _statusBanner.Text = "Scanning RG: " + tr.DisplayTitle + "...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var rg = AudioTagReader.ScanTrackReplayGain(tr.FilePath);
@@ -863,8 +984,9 @@ namespace BBMusicPlayer
                 {
                     AppStore.SavePlaylists(_playlists);
                     UpdateGainAndStatus();
-                    _metadataPanel.SetTrack(_playlistView.SelectedTrack ?? _playingTrack);
-                    _statusLeft.Text = rg != null ? "ReplayGain updated for " + tr.DisplayTitle : "ReplayGain scan failed.";
+                    _playlistView.Invalidate();
+                    _trackInfo.SetTrack(_playlistView.SelectedTrack ?? _playingTrack);
+                    _statusBanner.Text = rg != null ? "ReplayGain updated." : "ReplayGain scan failed.";
                 });
             });
         }
@@ -884,7 +1006,7 @@ namespace BBMusicPlayer
                     if (IsDisposed) break;
                     count++;
                     int snap = count;
-                    SafeUi(() => _statusLeft.Text = string.Format("Refreshing tags {0}/{1}...", snap, targets.Count));
+                    SafeUi(() => _statusBanner.Text = string.Format("Refreshing tags {0}/{1}...", snap, targets.Count));
                     var fresh = AudioTagReader.ReadTrack(tr.FilePath, true);
                     tr.Title = fresh.Title;
                     tr.Artist = fresh.Artist;
@@ -905,7 +1027,7 @@ namespace BBMusicPlayer
                     AppStore.SavePlaylists(_playlists);
                     RefreshPlaylistView();
                     UpdateGainAndStatus();
-                    _statusLeft.Text = "Refreshed tags for " + count + " tracks.";
+                    _statusBanner.Text = "Refreshed tags for " + count + " tracks.";
                 });
             });
         }
@@ -917,9 +1039,7 @@ namespace BBMusicPlayer
                 ofd.Multiselect = true;
                 ofd.Filter = "Audio Files|*.mp3;*.flac;*.opus;*.ogg;*.m4a;*.aac;*.wav;*.wma;*.webm;*.wv;*.ape|All Files|*.*";
                 if (ofd.ShowDialog(this) == DialogResult.OK && ofd.FileNames.Length > 0)
-                {
                     AddPathsToCurrentPlaylist(ofd.FileNames);
-                }
             }
         }
 
@@ -927,11 +1047,9 @@ namespace BBMusicPlayer
         {
             using (var fbd = new FolderBrowserDialog())
             {
-                fbd.Description = "Select a music folder to add to the current playlist";
+                fbd.Description = "Select a music folder to add";
                 if (fbd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(fbd.SelectedPath))
-                {
                     AddPathsToCurrentPlaylist(new[] { fbd.SelectedPath });
-                }
             }
         }
 
@@ -940,19 +1058,13 @@ namespace BBMusicPlayer
             var files = new List<string>();
             foreach (string p in paths)
             {
-                if (File.Exists(p) && AudioTagReader.IsAudioFile(p))
-                {
-                    files.Add(p);
-                }
-                else if (Directory.Exists(p))
-                {
-                    CollectAudioFilesSafe(p, files);
-                }
+                if (File.Exists(p) && AudioTagReader.IsAudioFile(p)) files.Add(p);
+                else if (Directory.Exists(p)) CollectAudioFilesSafe(p, files);
             }
             if (files.Count == 0) return;
 
             var targetPlaylist = ActivePlaylist;
-            _statusLeft.Text = "Importing " + files.Count + " audio files...";
+            _statusBanner.Text = "Importing " + files.Count + " files...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var added = new List<Track>(files.Count);
@@ -965,8 +1077,9 @@ namespace BBMusicPlayer
                 {
                     targetPlaylist.Tracks.AddRange(added);
                     AppStore.SavePlaylists(_playlists);
+                    RefreshSidebarPlaylists();
                     RefreshPlaylistView();
-                    _statusLeft.Text = "Added " + added.Count + " track(s).";
+                    _statusBanner.Text = "Added " + added.Count + " track(s).";
                 });
             });
         }
@@ -978,13 +1091,9 @@ namespace BBMusicPlayer
                 var di = new DirectoryInfo(dir);
                 if ((di.Attributes & FileAttributes.ReparsePoint) != 0) return;
                 foreach (var f in di.EnumerateFiles())
-                {
                     if (AudioTagReader.IsAudioFile(f.FullName)) results.Add(f.FullName);
-                }
                 foreach (var sub in di.EnumerateDirectories())
-                {
                     CollectAudioFilesSafe(sub.FullName, results);
-                }
             }
             catch { }
         }
@@ -1019,7 +1128,7 @@ namespace BBMusicPlayer
                     lines.Add(tr.FilePath);
                 }
                 File.WriteAllLines(sfd.FileName, lines);
-                _statusLeft.Text = "Exported " + ActivePlaylist.Tracks.Count + " tracks.";
+                _statusBanner.Text = "Exported " + ActivePlaylist.Tracks.Count + " tracks.";
             }
         }
 
@@ -1029,6 +1138,7 @@ namespace BBMusicPlayer
             if (tr == null) return;
             ActivePlaylist.Tracks.Remove(tr);
             AppStore.SavePlaylists(_playlists);
+            RefreshSidebarPlaylists();
             RefreshPlaylistView();
         }
 
@@ -1040,18 +1150,13 @@ namespace BBMusicPlayer
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
             }
-            if (_playingTrack != null && _playingTrack.Id == tr.Id)
-            {
-                StopPlayback();
-            }
-            if (File.Exists(tr.FilePath))
-            {
-                RecycleBinHelper.SendToRecycleBin(tr.FilePath);
-            }
+            if (_playingTrack != null && _playingTrack.Id == tr.Id) StopPlayback();
+            if (File.Exists(tr.FilePath)) RecycleBinHelper.SendToRecycleBin(tr.FilePath);
             ActivePlaylist.Tracks.Remove(tr);
             AppStore.SavePlaylists(_playlists);
+            RefreshSidebarPlaylists();
             RefreshPlaylistView();
-            _statusLeft.Text = "Moved to Recycle Bin: " + tr.DisplayTitle;
+            _statusBanner.Text = "Moved to Recycle Bin: " + tr.DisplayTitle;
         }
 
         private void ClearCurrentPlaylist()
@@ -1059,19 +1164,19 @@ namespace BBMusicPlayer
             if (ActivePlaylist.Tracks.Count == 0) return;
             ActivePlaylist.Tracks.Clear();
             AppStore.SavePlaylists(_playlists);
+            RefreshSidebarPlaylists();
             RefreshPlaylistView();
         }
 
-        private void ShowSearchBar()
+        private void FocusSearchBox()
         {
-            _searchBar.Visible = true;
             _searchBox.Focus();
             _searchBox.SelectAll();
         }
 
         private void CheckForUpdatesManual()
         {
-            _statusLeft.Text = "Checking for updates...";
+            _statusBanner.Text = "Checking for updates...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
@@ -1079,7 +1184,7 @@ namespace BBMusicPlayer
                     var latest = Updater.FetchLatest();
                     SafeUi(() =>
                     {
-                        _statusLeft.Text = "Ready";
+                        _statusBanner.Text = "";
                         if (latest == null)
                         {
                             MessageBox.Show(this, "No release has been published yet.", App.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1116,7 +1221,7 @@ namespace BBMusicPlayer
                 {
                     SafeUi(() =>
                     {
-                        _statusLeft.Text = "Update check failed.";
+                        _statusBanner.Text = "Update check failed.";
                         MessageBox.Show(this, "Could not check for updates: " + ex.Message, App.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     });
                 }
@@ -1127,22 +1232,21 @@ namespace BBMusicPlayer
         {
             string appDir = Path.GetDirectoryName(Application.ExecutablePath) ?? "";
             bool installed = Updater.Installed(appDir);
-            var asset = release.Assets.FirstOrDefault(a =>
-                string.Equals(a.Name, installed ? Updater.SetupAsset : Updater.PortableAsset, StringComparison.OrdinalIgnoreCase));
+            var asset = release.Find(installed ? Updater.SetupAsset : Updater.PortableAsset);
             if (asset == null)
             {
                 if (!string.IsNullOrWhiteSpace(release.PageUrl))
                     try { Process.Start(release.PageUrl); } catch { }
                 return;
             }
-            _statusLeft.Text = "Downloading update v" + release.Version + "...";
+            _statusBanner.Text = "Downloading update v" + release.Version + "...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
                 {
                     string folder = Updater.UpdateFolder;
                     string path = Updater.Download(asset, folder, pct =>
-                        SafeUi(() => _statusLeft.Text = string.Format("Downloading update: {0:0}%", pct * 100.0)));
+                        SafeUi(() => _statusBanner.Text = string.Format("Downloading update: {0:0}%", pct * 100.0)));
                     string setup = installed ? path : null;
                     string newExe = installed ? null : Updater.UnpackPortable(path, folder);
                     SafeUi(() =>
@@ -1174,38 +1278,28 @@ namespace BBMusicPlayer
             try { BeginInvoke(action); } catch { }
         }
 
-        private static Button MakeTransportButton(string glyph, string tooltip, Action onClick)
+        private static Button MakeIconBtn(string glyph, string tooltip, Action onClick)
         {
             var b = new Button
             {
                 Text = glyph,
-                Size = new Size(25, 24),
+                Size = new Size(32, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.Transparent,
-                ForeColor = Color.FromArgb(40, 40, 40),
-                Font = new Font("Segoe UI Symbol", 9f, FontStyle.Regular),
-                Margin = new Padding(1, 0, 1, 0),
+                ForeColor = UiPalette.TextPrimary,
+                Font = new Font("Segoe UI Symbol", 11f),
+                Margin = new Padding(2, 7, 2, 0),
                 Padding = Padding.Empty,
+                Cursor = Cursors.Hand,
                 TabStop = false,
             };
             b.FlatAppearance.BorderSize = 0;
-            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(222, 222, 222);
-            b.FlatAppearance.MouseDownBackColor = Color.FromArgb(200, 200, 200);
+            b.FlatAppearance.MouseOverBackColor = UiPalette.BgHover;
+            b.FlatAppearance.MouseDownBackColor = UiPalette.BgSelected;
             b.Click += (s, e) => onClick();
             var tt = new ToolTip();
             tt.SetToolTip(b, tooltip);
             return b;
-        }
-
-        private static Control MakeSeparator()
-        {
-            return new Panel
-            {
-                Width = 1,
-                Height = 20,
-                BackColor = Color.FromArgb(200, 200, 200),
-                Margin = new Padding(4, 2, 4, 2),
-            };
         }
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
@@ -1219,13 +1313,6 @@ namespace BBMusicPlayer
                 _settings.WindowWidth = Width;
                 _settings.WindowHeight = Height;
             }
-            try
-            {
-                _settings.SplitterTopDistance = _mainSplit.SplitterDistance;
-                _settings.SplitterMidDistance = _topSplit.SplitterDistance;
-            }
-            catch { }
-
             AppStore.SaveSettings(_settings);
             AppStore.SavePlaylists(_playlists);
         }

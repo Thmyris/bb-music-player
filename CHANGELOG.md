@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## v0.2 (2026-12-26)
+
+- **Modern dark BarkBark UI redesign:** replaced the retro light-gray toolbar layout with a cohesive obsidian dark interface featuring a dark titlebar, always-visible header search bar, left playlist sidebar with compact Track Info card, collapsible magenta-to-violet gradient FFT visualizer, custom dark virtual track table with dedicated RG column and custom dark scrollbar, and a pinned bottom player dock with circular magenta Play/Pause, Order toggle, ReplayGain pill, and modern horizontal volume slider.
+
 ## v0.1 (2026-12-26)
 
 - **Initial desktop release of BarkBark Music Player:** native Windows foobar2000-style music player with tabbed virtual playlists, real-time dB-scaled FFT spectrum analyzer, metadata inspector, wedge volume slider, ReplayGain 2.0 DSP (Track/Album/Auto/Off + PC `ffmpeg` EBU R128 scanner), safe Recycle Bin deletion with 3-second cooldown, and BarkBark self-updater.

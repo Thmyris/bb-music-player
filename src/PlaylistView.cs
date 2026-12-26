@@ -7,34 +7,40 @@ using System.Windows.Forms;
 namespace BBMusicPlayer
 {
     /// <summary>
-    /// Ultra-snappy virtual owner-drawn playlist table styled identically to the foobar2000 screenshot:
-    /// black body, crisp white rows, bright foobar2000 orange active/selected bar, orange play triangle,
-    /// O(1) visible-row rendering (handles 100k+ tracks at 60 FPS with zero memory bloat).
+    /// Modern dark virtual owner-drawn track table:
+    /// O(1) rendering (100k+ tracks at 60 FPS), hover row highlight, magenta active accent bar,
+    /// dedicated ReplayGain dB column, sortable headers, drag & drop files/folders.
     /// </summary>
     public sealed class VirtualPlaylistView : Control
     {
-        private const int HeaderHeight = 22;
-        private const int RowHeight = 20;
-        private const int ColPlayingWidth = 28;
-        private const int ColDurationWidth = 66;
+        private const int HeaderHeight = 28;
+        private const int RowHeight = 32;
+        private const int ColIndexWidth = 38;
+        private const int ColRgWidth = 76;
+        private const int ColDurationWidth = 68;
 
-        private readonly VScrollBar _vScroll;
+        private const int ScrollBarWidth = 10;
+        private int _scrollOffset;
+        private bool _draggingScroll;
         private List<Track> _tracks = new List<Track>();
         private int _selectedIndex = -1;
+        private int _hoveredIndex = -1;
         private string _playingTrackId;
         private bool _isPlayingPaused;
 
-        private readonly Font _headerFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
-        private readonly Font _rowFont = new Font("Segoe UI", 9f, FontStyle.Regular);
-        private readonly Brush _headerBg = new SolidBrush(Color.FromArgb(245, 245, 245));
-        private readonly Brush _headerText = new SolidBrush(Color.FromArgb(32, 32, 32));
-        private readonly Pen _headerSep = new Pen(Color.FromArgb(215, 215, 215));
-        private readonly Brush _rowText = new SolidBrush(Color.FromArgb(238, 238, 238));
-        private readonly Brush _selectedBg = new SolidBrush(Color.FromArgb(198, 96, 0)); // foobar2000 orange bar
-        private readonly Brush _playingText = new SolidBrush(Color.White);
-        private readonly Brush _playGlyphBrush = new SolidBrush(Color.FromArgb(245, 165, 95));
-        private readonly Pen _playGlyphPen = new Pen(Color.FromArgb(40, 20, 0), 1f);
-        private readonly Pen _focusPen = new Pen(Color.FromArgb(255, 210, 140), 1f);
+        private readonly Font _headerFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+        private readonly Font _rowFont = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+        private readonly Font _rowBoldFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        private readonly Font _subFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+
+        private readonly Brush _windowBg = new SolidBrush(UiPalette.BgWindow);
+        private readonly Brush _headerBg = new SolidBrush(UiPalette.BgSurface);
+        private readonly Pen _borderPen = new Pen(UiPalette.Border);
+        private readonly Brush _rowAltBg = new SolidBrush(Color.FromArgb(18, 20, 27));
+        private readonly Brush _hoverBg = new SolidBrush(UiPalette.BgHover);
+        private readonly Brush _selectedBg = new SolidBrush(UiPalette.BgSelected);
+        private readonly Brush _accentBrush = new SolidBrush(UiPalette.Accent);
+        private readonly Brush _playGlyphBrush = new SolidBrush(UiPalette.AccentBright);
 
         private int _sortColumn = -1;
         private bool _sortAsc = true;
@@ -70,18 +76,8 @@ namespace BBMusicPlayer
         public VirtualPlaylistView()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-            BackColor = Color.Black;
+            BackColor = UiPalette.BgWindow;
             AllowDrop = true;
-
-            _vScroll = new VScrollBar
-            {
-                Dock = DockStyle.Right,
-                Visible = true,
-                SmallChange = 1,
-                LargeChange = 10,
-            };
-            _vScroll.Scroll += (s, e) => Invalidate();
-            Controls.Add(_vScroll);
         }
 
         public void SetTracks(List<Track> tracks, string playingTrackId = null)
@@ -100,67 +96,76 @@ namespace BBMusicPlayer
             Invalidate();
         }
 
+        private int VisibleRowCount { get { return Math.Max(1, (ClientSize.Height - HeaderHeight) / RowHeight); } }
+        private int MaxScrollOffset { get { return Math.Max(0, _tracks.Count - VisibleRowCount); } }
+
         public void EnsureVisible(int index)
         {
             if (index < 0 || index >= _tracks.Count) return;
-            int visibleRows = Math.Max(1, (ClientSize.Height - HeaderHeight) / RowHeight);
-            if (index < _vScroll.Value)
-            {
-                _vScroll.Value = Math.Max(_vScroll.Minimum, index);
-            }
-            else if (index >= _vScroll.Value + visibleRows)
-            {
-                int target = index - visibleRows + 1;
-                int maxVal = Math.Max(0, _tracks.Count - visibleRows);
-                _vScroll.Value = Math.Max(0, Math.Min(maxVal, target));
-            }
+            int vis = VisibleRowCount;
+            if (index < _scrollOffset) _scrollOffset = Math.Max(0, index);
+            else if (index >= _scrollOffset + vis) _scrollOffset = Math.Max(0, Math.Min(MaxScrollOffset, index - vis + 1));
         }
 
         private void UpdateScrollBar()
         {
-            int visibleRows = Math.Max(1, (ClientSize.Height - HeaderHeight) / RowHeight);
-            int max = Math.Max(0, _tracks.Count - 1);
-            _vScroll.Minimum = 0;
-            _vScroll.Maximum = max;
-            _vScroll.LargeChange = visibleRows;
-            int maxTop = Math.Max(0, _tracks.Count - visibleRows);
-            if (_vScroll.Value > maxTop) _vScroll.Value = maxTop;
-            _vScroll.Enabled = _tracks.Count > visibleRows;
+            _scrollOffset = Math.Max(0, Math.Min(MaxScrollOffset, _scrollOffset));
         }
 
-        protected override void OnResize(EventArgs e)
+        protected override void OnResize(EventArgs e) { base.OnResize(e); UpdateScrollBar(); }
+
+        protected override void OnMouseMove(MouseEventArgs e)
         {
-            base.OnResize(e);
-            UpdateScrollBar();
+            base.OnMouseMove(e);
+            if (_draggingScroll && MaxScrollOffset > 0)
+            {
+                int trackH = Math.Max(1, ClientSize.Height - HeaderHeight);
+                double frac = Math.Max(0.0, Math.Min(1.0, (e.Y - HeaderHeight) / (double)trackH));
+                int next = (int)Math.Round(frac * MaxScrollOffset);
+                if (next != _scrollOffset) { _scrollOffset = next; Invalidate(); }
+                return;
+            }
+            int nextHover = (e.Y >= HeaderHeight && e.X < ClientSize.Width - ScrollBarWidth) ? _scrollOffset + ((e.Y - HeaderHeight) / RowHeight) : -1;
+            if (nextHover < 0 || nextHover >= _tracks.Count) nextHover = -1;
+            if (nextHover != _hoveredIndex)
+            {
+                _hoveredIndex = nextHover;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            _draggingScroll = false;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hoveredIndex != -1) { _hoveredIndex = -1; Invalidate(); }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (!_vScroll.Enabled) return;
-            int visibleRows = Math.Max(1, (ClientSize.Height - HeaderHeight) / RowHeight);
-            int maxTop = Math.Max(0, _tracks.Count - visibleRows);
-            int delta = e.Delta > 0 ? -3 : 3;
-            int next = Math.Max(0, Math.Min(maxTop, _vScroll.Value + delta));
-            if (next != _vScroll.Value)
-            {
-                _vScroll.Value = next;
-                Invalidate();
-            }
+            if (MaxScrollOffset <= 0) return;
+            int next = Math.Max(0, Math.Min(MaxScrollOffset, _scrollOffset + (e.Delta > 0 ? -3 : 3)));
+            if (next != _scrollOffset) { _scrollOffset = next; Invalidate(); }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             Focus();
-
-            if (e.Y < HeaderHeight)
+            if (e.Y < HeaderHeight) { HandleHeaderClick(e.X); return; }
+            if (MaxScrollOffset > 0 && e.X >= ClientSize.Width - ScrollBarWidth - 2)
             {
-                HandleHeaderClick(e.X);
+                _draggingScroll = true;
                 return;
             }
 
-            int idx = _vScroll.Value + ((e.Y - HeaderHeight) / RowHeight);
+            int idx = _scrollOffset + ((e.Y - HeaderHeight) / RowHeight);
             if (idx >= 0 && idx < _tracks.Count)
             {
                 SelectedIndex = idx;
@@ -175,8 +180,8 @@ namespace BBMusicPlayer
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
-            if (e.Y < HeaderHeight) return;
-            int idx = _vScroll.Value + ((e.Y - HeaderHeight) / RowHeight);
+            if (e.Y < HeaderHeight || e.X >= ClientSize.Width - ScrollBarWidth) return;
+            int idx = _scrollOffset + ((e.Y - HeaderHeight) / RowHeight);
             if (idx >= 0 && idx < _tracks.Count)
             {
                 SelectedIndex = idx;
@@ -208,48 +213,14 @@ namespace BBMusicPlayer
             if (_tracks.Count == 0) return;
 
             int visibleRows = Math.Max(1, (ClientSize.Height - HeaderHeight) / RowHeight);
-            if (e.KeyCode == Keys.Down)
-            {
-                SelectedIndex = _selectedIndex < 0 ? 0 : Math.Min(_tracks.Count - 1, _selectedIndex + 1);
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.Up)
-            {
-                SelectedIndex = _selectedIndex <= 0 ? 0 : _selectedIndex - 1;
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.PageDown)
-            {
-                SelectedIndex = Math.Min(_tracks.Count - 1, Math.Max(0, _selectedIndex) + visibleRows);
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.PageUp)
-            {
-                SelectedIndex = Math.Max(0, _selectedIndex - visibleRows);
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.Home)
-            {
-                SelectedIndex = 0;
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.End)
-            {
-                SelectedIndex = _tracks.Count - 1;
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.Enter && _selectedIndex >= 0)
-            {
-                var act = TrackActivated;
-                if (act != null) act(_selectedIndex);
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.Delete && _selectedIndex >= 0)
-            {
-                var rem = RemoveRequested;
-                if (rem != null) rem(_selectedIndex);
-                e.Handled = true;
-            }
+            if (e.KeyCode == Keys.Down) { SelectedIndex = _selectedIndex < 0 ? 0 : Math.Min(_tracks.Count - 1, _selectedIndex + 1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up) { SelectedIndex = _selectedIndex <= 0 ? 0 : _selectedIndex - 1; e.Handled = true; }
+            else if (e.KeyCode == Keys.PageDown) { SelectedIndex = Math.Min(_tracks.Count - 1, Math.Max(0, _selectedIndex) + visibleRows); e.Handled = true; }
+            else if (e.KeyCode == Keys.PageUp) { SelectedIndex = Math.Max(0, _selectedIndex - visibleRows); e.Handled = true; }
+            else if (e.KeyCode == Keys.Home) { SelectedIndex = 0; e.Handled = true; }
+            else if (e.KeyCode == Keys.End) { SelectedIndex = _tracks.Count - 1; e.Handled = true; }
+            else if (e.KeyCode == Keys.Enter && _selectedIndex >= 0) { var act = TrackActivated; if (act != null) act(_selectedIndex); e.Handled = true; }
+            else if (e.KeyCode == Keys.Delete && _selectedIndex >= 0) { var rem = RemoveRequested; if (rem != null) rem(_selectedIndex); e.Handled = true; }
         }
 
         protected override void OnDragEnter(DragEventArgs drgevent)
@@ -275,18 +246,18 @@ namespace BBMusicPlayer
 
         private void HandleHeaderClick(int x)
         {
-            int contentW = Math.Max(200, ClientSize.Width - _vScroll.Width);
-            int titleW = (int)(contentW * 0.50);
-            int durX = ColPlayingWidth + titleW;
-            int artX = durX + ColDurationWidth;
+            int contentW = Math.Max(260, ClientSize.Width - ScrollBarWidth);
+            int titleW = Math.Max(140, (int)((contentW - ColIndexWidth - ColRgWidth - ColDurationWidth) * 0.58));
+            int artX = ColIndexWidth + titleW;
+            int rgX = contentW - ColDurationWidth - ColRgWidth;
+            int durX = contentW - ColDurationWidth;
 
             int col = -1;
-            if (x >= ColPlayingWidth && x < durX) col = 1;
-            else if (x >= durX && x < artX) col = 2;
-            else if (x >= artX) col = 3;
+            if (x >= ColIndexWidth && x < artX) col = 1;
+            else if (x >= artX && x < rgX) col = 2;
+            else if (x >= durX) col = 3;
 
             if (col < 0 || _tracks.Count <= 1) return;
-
             if (_sortColumn == col) _sortAsc = !_sortAsc;
             else { _sortColumn = col; _sortAsc = true; }
 
@@ -294,8 +265,8 @@ namespace BBMusicPlayer
             _tracks.Sort((a, b) =>
             {
                 if (col == 1) return dir * StringComparer.OrdinalIgnoreCase.Compare(a.DisplayTitle, b.DisplayTitle);
-                if (col == 2) return dir * a.DurationMs.CompareTo(b.DurationMs);
-                return dir * StringComparer.OrdinalIgnoreCase.Compare(a.DisplayArtistAlbum, b.DisplayArtistAlbum);
+                if (col == 2) return dir * StringComparer.OrdinalIgnoreCase.Compare(a.DisplayArtistAlbum, b.DisplayArtistAlbum);
+                return dir * a.DurationMs.CompareTo(b.DurationMs);
             });
             Invalidate();
         }
@@ -303,42 +274,42 @@ namespace BBMusicPlayer
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            int contentW = Math.Max(100, ClientSize.Width - _vScroll.Width);
+            int contentW = Math.Max(220, ClientSize.Width - ScrollBarWidth);
             int h = ClientSize.Height;
 
-            int titleW = Math.Max(120, (int)((contentW - ColPlayingWidth - ColDurationWidth) * 0.62));
-            int durX = ColPlayingWidth + titleW;
-            int artX = durX + ColDurationWidth;
-            int artW = Math.Max(60, contentW - artX);
+            int flexW = Math.Max(180, contentW - ColIndexWidth - ColRgWidth - ColDurationWidth);
+            int titleW = (int)(flexW * 0.58);
+            int artX = ColIndexWidth + titleW;
+            int artW = flexW - titleW;
+            int rgX = artX + artW;
+            int durX = rgX + ColRgWidth;
 
-            // Header bar (light gray native foobar2000 header)
-            g.FillRectangle(_headerBg, 0, 0, contentW, HeaderHeight);
-            g.DrawLine(_headerSep, 0, HeaderHeight - 1, contentW, HeaderHeight - 1);
-            g.DrawLine(_headerSep, ColPlayingWidth, 2, ColPlayingWidth, HeaderHeight - 3);
-            g.DrawLine(_headerSep, durX, 2, durX, HeaderHeight - 3);
-            g.DrawLine(_headerSep, artX, 2, artX, HeaderHeight - 3);
+            // Header bar (full width)
+            g.FillRectangle(_headerBg, 0, 0, ClientSize.Width, HeaderHeight);
+            g.DrawLine(_borderPen, 0, HeaderHeight - 1, ClientSize.Width, HeaderHeight - 1);
 
-            TextRenderer.DrawText(g, "Pl...", _headerFont, new Rectangle(3, 2, ColPlayingWidth - 4, HeaderHeight - 4), Color.FromArgb(40, 40, 40), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            TextRenderer.DrawText(g, "Title / track artist", _headerFont, new Rectangle(ColPlayingWidth + 6, 2, titleW - 8, HeaderHeight - 4), Color.FromArgb(40, 40, 40), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            TextRenderer.DrawText(g, "Durati...", _headerFont, new Rectangle(durX + 4, 2, ColDurationWidth - 6, HeaderHeight - 4), Color.FromArgb(40, 40, 40), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            TextRenderer.DrawText(g, "Artist/album", _headerFont, new Rectangle(artX + 6, 2, artW - 8, HeaderHeight - 4), Color.FromArgb(40, 40, 40), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, "#", _headerFont, new Rectangle(0, 0, ColIndexWidth, HeaderHeight), UiPalette.TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "TITLE", _headerFont, new Rectangle(ColIndexWidth + 6, 0, titleW - 10, HeaderHeight), UiPalette.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "ARTIST / ALBUM", _headerFont, new Rectangle(artX + 6, 0, artW - 10, HeaderHeight), UiPalette.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "RG", _headerFont, new Rectangle(rgX, 0, ColRgWidth - 6, HeaderHeight), UiPalette.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "TIME", _headerFont, new Rectangle(durX, 0, ColDurationWidth - 10, HeaderHeight), UiPalette.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
-            // Black body
-            g.FillRectangle(Brushes.Black, 0, HeaderHeight, contentW, Math.Max(0, h - HeaderHeight));
+            // Body (full width)
+            g.FillRectangle(_windowBg, 0, HeaderHeight, ClientSize.Width, Math.Max(0, h - HeaderHeight));
 
             if (_tracks.Count == 0)
             {
                 TextRenderer.DrawText(
                     g,
-                    "Drop audio files or folders here, or use File -> Add Folder...",
+                    "Drop music files or folders here — or click File → Add Folder…",
                     _rowFont,
-                    new Rectangle(16, HeaderHeight + 16, contentW - 32, 30),
-                    Color.FromArgb(140, 140, 140),
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                    new Rectangle(0, HeaderHeight, ClientSize.Width, Math.Max(40, h - HeaderHeight)),
+                    UiPalette.TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }
 
-            int firstRow = _vScroll.Value;
+            int firstRow = _scrollOffset;
             int visibleCount = ((h - HeaderHeight) / RowHeight) + 2;
             int lastRow = Math.Min(_tracks.Count - 1, firstRow + visibleCount);
 
@@ -347,62 +318,101 @@ namespace BBMusicPlayer
                 int y = HeaderHeight + (i - firstRow) * RowHeight;
                 var tr = _tracks[i];
                 bool isSelected = (i == _selectedIndex);
+                bool isHovered = (i == _hoveredIndex);
                 bool isPlaying = !string.IsNullOrEmpty(_playingTrackId) && string.Equals(tr.Id, _playingTrackId, StringComparison.Ordinal);
 
                 if (isSelected)
                 {
                     g.FillRectangle(_selectedBg, 0, y, contentW, RowHeight);
-                    if (Focused) g.DrawRectangle(_focusPen, 0, y, contentW - 1, RowHeight - 1);
+                    g.FillRectangle(_accentBrush, 0, y, 3, RowHeight);
+                }
+                else if (isHovered)
+                {
+                    g.FillRectangle(_hoverBg, 0, y, contentW, RowHeight);
+                }
+                else if ((i & 1) == 1)
+                {
+                    g.FillRectangle(_rowAltBg, 0, y, contentW, RowHeight);
                 }
 
                 if (isPlaying)
                 {
-                    // Orange/white play triangle or pause bars in Playing column
-                    var prevSmooth = g.SmoothingMode;
+                    var prev = g.SmoothingMode;
                     g.SmoothingMode = SmoothingMode.AntiAlias;
+                    int cy = y + RowHeight / 2;
                     if (_isPlayingPaused)
                     {
-                        g.FillRectangle(_playGlyphBrush, 8, y + 4, 4, 12);
-                        g.FillRectangle(_playGlyphBrush, 14, y + 4, 4, 12);
+                        g.FillRectangle(_playGlyphBrush, 14, cy - 5, 3, 10);
+                        g.FillRectangle(_playGlyphBrush, 19, cy - 5, 3, 10);
                     }
                     else
                     {
-                        var pts = new[]
-                        {
-                            new Point(8, y + 3),
-                            new Point(20, y + 10),
-                            new Point(8, y + 17),
-                        };
+                        var pts = new[] { new Point(14, cy - 5), new Point(24, cy), new Point(14, cy + 5) };
                         g.FillPolygon(_playGlyphBrush, pts);
-                        g.DrawPolygon(_playGlyphPen, pts);
                     }
-                    g.SmoothingMode = prevSmooth;
+                    g.SmoothingMode = prev;
+                }
+                else
+                {
+                    TextRenderer.DrawText(
+                        g,
+                        (i + 1).ToString(),
+                        _subFont,
+                        new Rectangle(0, y, ColIndexWidth, RowHeight),
+                        UiPalette.TextMuted,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
 
-                Color fg = isSelected ? Color.White : Color.FromArgb(236, 236, 236);
+                Color titleColor = isPlaying ? UiPalette.AccentBright : UiPalette.TextHeading;
                 TextRenderer.DrawText(
                     g,
                     tr.DisplayTitle,
-                    _rowFont,
-                    new Rectangle(ColPlayingWidth + 6, y, titleW - 10, RowHeight),
-                    fg,
+                    isPlaying ? _rowBoldFont : _rowFont,
+                    new Rectangle(ColIndexWidth + 6, y, titleW - 12, RowHeight),
+                    titleColor,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-                TextRenderer.DrawText(
-                    g,
-                    AppStore.FormatDuration(tr.DurationMs),
-                    _rowFont,
-                    new Rectangle(durX + 2, y, ColDurationWidth - 8, RowHeight),
-                    fg,
-                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
                 TextRenderer.DrawText(
                     g,
                     tr.DisplayArtistAlbum,
-                    _rowFont,
-                    new Rectangle(artX + 6, y, artW - 10, RowHeight),
-                    fg,
+                    _subFont,
+                    new Rectangle(artX + 6, y, artW - 12, RowHeight),
+                    isSelected ? UiPalette.TextPrimary : UiPalette.TextMuted,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+                string rgText = "—";
+                Color rgColor = Color.FromArgb(80, 86, 105);
+                if (tr.ReplayGain != null && tr.ReplayGain.HasAnyGain)
+                {
+                    float gVal = tr.ReplayGain.TrackGainDb ?? tr.ReplayGain.AlbumGainDb ?? 0f;
+                    rgText = string.Format("{0:+0.0;-0.0;+0.0} dB", gVal);
+                    rgColor = UiPalette.AccentBright;
+                }
+                TextRenderer.DrawText(
+                    g,
+                    rgText,
+                    _subFont,
+                    new Rectangle(rgX, y, ColRgWidth - 6, RowHeight),
+                    rgColor,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+                TextRenderer.DrawText(
+                    g,
+                    AppStore.FormatDuration(tr.DurationMs),
+                    _subFont,
+                    new Rectangle(durX, y, ColDurationWidth - 10, RowHeight),
+                    UiPalette.TextMuted,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+
+            // Custom sleek dark scrollbar thumb (only shown when scrollable)
+            if (MaxScrollOffset > 0)
+            {
+                int trackTop = HeaderHeight + 2;
+                int trackH = Math.Max(20, h - HeaderHeight - 4);
+                int thumbH = Math.Max(28, (int)(trackH * (VisibleRowCount / (double)_tracks.Count)));
+                int thumbY = trackTop + (int)((trackH - thumbH) * (_scrollOffset / (double)MaxScrollOffset));
+                g.FillRectangle(_hoverBg, ClientSize.Width - ScrollBarWidth + 2, thumbY, ScrollBarWidth - 4, thumbH);
             }
         }
 
@@ -412,47 +422,36 @@ namespace BBMusicPlayer
             {
                 _headerFont.Dispose();
                 _rowFont.Dispose();
+                _rowBoldFont.Dispose();
+                _subFont.Dispose();
+                _windowBg.Dispose();
                 _headerBg.Dispose();
-                _headerText.Dispose();
-                _headerSep.Dispose();
-                _rowText.Dispose();
+                _borderPen.Dispose();
+                _rowAltBg.Dispose();
+                _hoverBg.Dispose();
                 _selectedBg.Dispose();
-                _playingText.Dispose();
+                _accentBrush.Dispose();
                 _playGlyphBrush.Dispose();
-                _playGlyphPen.Dispose();
-                _focusPen.Dispose();
             }
             base.Dispose(disposing);
         }
     }
 
     /// <summary>
-    /// foobar2000-style Selection Properties / Metadata panel:
-    /// light header ("Name" | "Value"), black body, orange "Metadata" section header with orange rule.
+    /// Compact dark Track Info card in the bottom of the left sidebar.
     /// </summary>
-    public sealed class MetadataPanel : Control
+    public sealed class TrackInfoCard : Control
     {
-        private const int HeaderHeight = 22;
-        private const int RowHeight = 20;
         private readonly List<KeyValuePair<string, string>> _rows = new List<KeyValuePair<string, string>>();
-        private readonly VScrollBar _vScroll;
+        private readonly Font _headerFont = new Font("Segoe UI", 8f, FontStyle.Bold);
+        private readonly Font _keyFont = new Font("Segoe UI", 8f, FontStyle.Regular);
+        private readonly Font _valFont = new Font("Segoe UI", 8.25f, FontStyle.Regular);
+        private readonly Pen _borderPen = new Pen(UiPalette.Border);
 
-        private readonly Font _headerFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
-        private readonly Font _sectionFont = new Font("Segoe UI", 10f, FontStyle.Regular);
-        private readonly Font _rowFont = new Font("Segoe UI", 9f, FontStyle.Regular);
-        private readonly Brush _headerBg = new SolidBrush(Color.FromArgb(245, 245, 245));
-        private readonly Pen _headerSep = new Pen(Color.FromArgb(215, 215, 215));
-        private readonly Pen _orangeLine = new Pen(Color.FromArgb(185, 92, 0), 1f);
-        private readonly Color _orangeText = Color.FromArgb(230, 122, 16);
-
-        public MetadataPanel()
+        public TrackInfoCard()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.Black;
-
-            _vScroll = new VScrollBar { Dock = DockStyle.Right, SmallChange = 1, LargeChange = 5 };
-            _vScroll.Scroll += (s, e) => Invalidate();
-            Controls.Add(_vScroll);
+            BackColor = UiPalette.BgSidebar;
         }
 
         public void SetTrack(Track track)
@@ -460,121 +459,57 @@ namespace BBMusicPlayer
             _rows.Clear();
             if (track != null)
             {
-                AddIfAny("Artist Name", track.Artist);
-                AddIfAny("Track Title", track.DisplayTitle);
+                AddIfAny("Artist", track.Artist);
                 AddIfAny("Album", track.Album);
-                AddIfAny("Date", track.Date);
+                AddIfAny("Year", track.Date);
                 AddIfAny("Genre", track.Genre);
-                AddIfAny("Duration", AppStore.FormatDuration(track.DurationMs));
                 if (!string.IsNullOrWhiteSpace(track.Codec))
                 {
                     string tech = track.Codec;
-                    if (track.BitrateKbps > 0) tech += " | " + track.BitrateKbps + " kbps";
-                    if (track.SampleRate > 0) tech += " | " + track.SampleRate + " Hz";
-                    _rows.Add(new KeyValuePair<string, string>("Codec", tech));
+                    if (track.BitrateKbps > 0) tech += " • " + track.BitrateKbps + "k";
+                    if (track.SampleRate > 0) tech += " • " + (track.SampleRate / 1000.0).ToString("0.#") + "kHz";
+                    _rows.Add(new KeyValuePair<string, string>("Format", tech));
                 }
                 if (track.ReplayGain != null && track.ReplayGain.HasAnyGain)
                 {
                     if (track.ReplayGain.TrackGainDb.HasValue)
-                    {
-                        string tg = string.Format("{0:+0.00;-0.00;+0.00} dB", track.ReplayGain.TrackGainDb.Value);
-                        if (track.ReplayGain.TrackPeak.HasValue)
-                            tg += string.Format(" (peak {0:0.0000})", track.ReplayGain.TrackPeak.Value);
-                        _rows.Add(new KeyValuePair<string, string>("RG Track", tg));
-                    }
+                        _rows.Add(new KeyValuePair<string, string>("RG Track", string.Format("{0:+0.00;-0.00;+0.00} dB", track.ReplayGain.TrackGainDb.Value)));
                     if (track.ReplayGain.AlbumGainDb.HasValue)
-                    {
-                        string ag = string.Format("{0:+0.00;-0.00;+0.00} dB", track.ReplayGain.AlbumGainDb.Value);
-                        if (track.ReplayGain.AlbumPeak.HasValue)
-                            ag += string.Format(" (peak {0:0.0000})", track.ReplayGain.AlbumPeak.Value);
-                        _rows.Add(new KeyValuePair<string, string>("RG Album", ag));
-                    }
+                        _rows.Add(new KeyValuePair<string, string>("RG Album", string.Format("{0:+0.00;-0.00;+0.00} dB", track.ReplayGain.AlbumGainDb.Value)));
                 }
-                AddIfAny("File Path", track.FilePath);
             }
-            UpdateScrollBar();
             Invalidate();
         }
 
         private void AddIfAny(string key, string val)
         {
-            if (!string.IsNullOrWhiteSpace(val))
-                _rows.Add(new KeyValuePair<string, string>(key, val));
-        }
-
-        private void UpdateScrollBar()
-        {
-            int visible = Math.Max(1, (ClientSize.Height - HeaderHeight - 24) / RowHeight);
-            _vScroll.Minimum = 0;
-            _vScroll.Maximum = Math.Max(0, _rows.Count - 1);
-            _vScroll.LargeChange = visible;
-            _vScroll.Value = Math.Min(_vScroll.Value, Math.Max(0, _rows.Count - visible));
-            _vScroll.Enabled = _rows.Count > visible;
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            UpdateScrollBar();
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            base.OnMouseWheel(e);
-            if (!_vScroll.Enabled) return;
-            int visible = Math.Max(1, (ClientSize.Height - HeaderHeight - 24) / RowHeight);
-            int maxTop = Math.Max(0, _rows.Count - visible);
-            int next = Math.Max(0, Math.Min(maxTop, _vScroll.Value + (e.Delta > 0 ? -2 : 2)));
-            if (next != _vScroll.Value)
-            {
-                _vScroll.Value = next;
-                Invalidate();
-            }
+            if (!string.IsNullOrWhiteSpace(val)) _rows.Add(new KeyValuePair<string, string>(key, val));
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            int contentW = Math.Max(100, ClientSize.Width - _vScroll.Width);
+            int w = ClientSize.Width;
             int h = ClientSize.Height;
-            int nameColW = Math.Max(90, Math.Min(150, (int)(contentW * 0.30)));
+            g.Clear(UiPalette.BgSidebar);
+            g.DrawLine(_borderPen, 0, 0, w, 0);
 
-            // Header
-            g.FillRectangle(_headerBg, 0, 0, contentW, HeaderHeight);
-            g.DrawLine(_headerSep, 0, HeaderHeight - 1, contentW, HeaderHeight - 1);
-            g.DrawLine(_headerSep, nameColW, 2, nameColW, HeaderHeight - 3);
-            TextRenderer.DrawText(g, "Name", _headerFont, new Rectangle(4, 2, nameColW - 6, HeaderHeight - 4), Color.FromArgb(40, 40, 40), TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, "Value", _headerFont, new Rectangle(nameColW + 6, 2, contentW - nameColW - 8, HeaderHeight - 4), Color.FromArgb(40, 40, 40), TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "TRACK INFO", _headerFont, new Rectangle(12, 8, w - 24, 18), UiPalette.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
-            // Black body
-            g.FillRectangle(Brushes.Black, 0, HeaderHeight, contentW, Math.Max(0, h - HeaderHeight));
-
-            // Orange "Metadata" section header + horizontal line
-            int secY = HeaderHeight + 4;
-            TextRenderer.DrawText(g, "Metadata", _sectionFont, new Rectangle(4, secY, 90, 20), _orangeText, TextFormatFlags.VerticalCenter);
-            g.DrawLine(_orangeLine, 76, secY + 11, contentW - 6, secY + 11);
-
-            int yStart = secY + 22;
-            int first = _vScroll.Value;
-            for (int i = first; i < _rows.Count; i++)
+            if (_rows.Count == 0)
             {
-                int y = yStart + (i - first) * RowHeight;
-                if (y > h) break;
-                var kv = _rows[i];
-                TextRenderer.DrawText(
-                    g,
-                    kv.Key,
-                    _rowFont,
-                    new Rectangle(4, y, nameColW - 8, RowHeight),
-                    Color.FromArgb(236, 236, 236),
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                TextRenderer.DrawText(
-                    g,
-                    kv.Value,
-                    _rowFont,
-                    new Rectangle(nameColW + 6, y, contentW - nameColW - 10, RowHeight),
-                    Color.FromArgb(236, 236, 236),
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, "No track selected", _keyFont, new Rectangle(12, 30, w - 24, 20), Color.FromArgb(90, 96, 114), TextFormatFlags.Left);
+                return;
+            }
+
+            int y = 30;
+            int keyW = 58;
+            foreach (var kv in _rows)
+            {
+                if (y + 18 > h) break;
+                TextRenderer.DrawText(g, kv.Key, _keyFont, new Rectangle(12, y, keyW, 18), UiPalette.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(g, kv.Value, _valFont, new Rectangle(12 + keyW, y, w - 24 - keyW, 18), UiPalette.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                y += 19;
             }
         }
 
@@ -583,11 +518,9 @@ namespace BBMusicPlayer
             if (disposing)
             {
                 _headerFont.Dispose();
-                _sectionFont.Dispose();
-                _rowFont.Dispose();
-                _headerBg.Dispose();
-                _headerSep.Dispose();
-                _orangeLine.Dispose();
+                _keyFont.Dispose();
+                _valFont.Dispose();
+                _borderPen.Dispose();
             }
             base.Dispose(disposing);
         }
