@@ -151,7 +151,7 @@ namespace BBMusicPlayer
 
     public enum Glyph
     {
-        None, Play, Pause, Prev, Next, Stop, Plus, Search, Music, Playlist,
+        None, Play, Pause, Prev, Next, Stop, Plus, Close, Search, Music, Playlist,
         VolumeOff, VolumeLow, VolumeHigh,
         InOrder, Repeat, RepeatOne, Shuffle, ShuffleAlbums, Random,
     }
@@ -199,6 +199,10 @@ namespace BBMusicPlayer
                     case Glyph.Plus:
                         g.DrawLine(pen, P(8, 3), P(8, 13));
                         g.DrawLine(pen, P(3, 8), P(13, 8));
+                        break;
+                    case Glyph.Close:
+                        g.DrawLine(pen, P(4, 4), P(12, 12));
+                        g.DrawLine(pen, P(12, 4), P(4, 12));
                         break;
                     case Glyph.Search:
                         g.DrawEllipse(pen, P(2.5f, 2.5f).X, P(2.5f, 2.5f).Y, 8.5f * u, 8.5f * u);
@@ -422,11 +426,12 @@ namespace BBMusicPlayer
         }
     }
 
-    /// <summary>Rounded search field with a magnifier icon and a placeholder hint.</summary>
+    /// <summary>Rounded search field with a magnifier icon, placeholder hint, and inline clear button.</summary>
     public sealed class SearchField : Control
     {
         public readonly TextBox Box = new TextBox();
         private readonly Label _hint = new Label();
+        private bool _clearHovered;
 
         public SearchField()
         {
@@ -449,7 +454,13 @@ namespace BBMusicPlayer
 
             Box.GotFocus += (s, e) => { UpdateHint(); Invalidate(); };
             Box.LostFocus += (s, e) => { UpdateHint(); Invalidate(); };
-            Box.TextChanged += (s, e) => UpdateHint();
+            Box.TextChanged += (s, e) =>
+            {
+                if (string.IsNullOrEmpty(Box.Text)) _clearHovered = false;
+                UpdateHint();
+                PerformLayout();
+                Invalidate();
+            };
 
             Controls.Add(Box);
             Controls.Add(_hint);
@@ -462,9 +473,56 @@ namespace BBMusicPlayer
             set { _hint.Text = value; }
         }
 
+        private bool HasText { get { return !string.IsNullOrEmpty(Box.Text); } }
+
+        private RectangleF ClearRect
+        {
+            get
+            {
+                float sz = Math.Min(ClientSize.Height - Gfx.S(8), Gfx.S(20));
+                if (sz < 12f) sz = 12f;
+                return new RectangleF(ClientSize.Width - sz - Gfx.S(7), (ClientSize.Height - sz) / 2f, sz, sz);
+            }
+        }
+
         private void UpdateHint()
         {
             _hint.Visible = string.IsNullOrEmpty(Box.Text) && !Box.Focused;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool over = HasText && ClearRect.Contains(e.Location);
+            if (over != _clearHovered)
+            {
+                _clearHovered = over;
+                Cursor = over ? Cursors.Hand : Cursors.IBeam;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_clearHovered)
+            {
+                _clearHovered = false;
+                Cursor = Cursors.IBeam;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && HasText && ClearRect.Contains(e.Location))
+            {
+                Box.Text = "";
+                _clearHovered = false;
+                Cursor = Cursors.IBeam;
+                Box.Focus();
+            }
         }
 
         protected override void OnClick(EventArgs e) { base.OnClick(e); Box.Focus(); }
@@ -473,7 +531,7 @@ namespace BBMusicPlayer
         {
             base.OnLayout(levent);
             int left = Gfx.S(36);
-            int right = Gfx.S(14);
+            int right = HasText ? Gfx.S(32) : Gfx.S(14);
             int w = Math.Max(10, ClientSize.Width - left - right);
             Box.SetBounds(left, (ClientSize.Height - Box.Height) / 2, w, Box.Height);
             _hint.SetBounds(left + Gfx.S(1), Box.Top, w - Gfx.S(1), Box.Height);
@@ -494,6 +552,20 @@ namespace BBMusicPlayer
             int gs = Gfx.S(14);
             GlyphPainter.Draw(g, Glyph.Search, new RectangleF(Gfx.S(13), (ClientSize.Height - gs) / 2f, gs, gs),
                 Box.Focused ? UiPalette.AccentBright : UiPalette.TextMuted);
+
+            if (HasText)
+            {
+                RectangleF cr = ClearRect;
+                if (_clearHovered)
+                {
+                    using (var hb = new SolidBrush(Color.FromArgb(48, 255, 255, 255)))
+                        g.FillEllipse(hb, cr);
+                }
+                float cs = Gfx.S(11);
+                GlyphPainter.Draw(g, Glyph.Close,
+                    new RectangleF(cr.X + (cr.Width - cs) / 2f, cr.Y + (cr.Height - cs) / 2f, cs, cs),
+                    _clearHovered ? UiPalette.TextHeading : UiPalette.TextMuted);
+            }
         }
     }
 

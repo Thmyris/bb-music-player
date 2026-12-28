@@ -2,6 +2,10 @@
 
 Items under **Unreleased** become the next release's notes.
 
+## Unreleased (since v1.0)
+
+- **Windows — Clear button in search bar:** added an inline cross (`×`) button on the right side of the search box whenever text is entered so you can clear the current search in one click.
+
 ## v1.0 (2026-12-28)
 
 - **Windows — Fix UI freeze when dragging the volume bar:** moved `waveOutSetVolume` off the UI thread onto a wait-free coalescing background writer (latest value wins, zero queued backlog, near-0 ms audio latency), added smooth per-sample linear gain ramping for the software fallback, and skipped redundant tooltip/label/ReplayGain updates during drags.
