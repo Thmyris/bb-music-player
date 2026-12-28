@@ -11,6 +11,10 @@ A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 
 
 <img src="docs/screenshots/foobar-dense-v2.png" height="240" alt="BarkBark Music Player for Windows: Foobar Dense layout">&nbsp;&nbsp;<img src="docs/screenshots/modern-sidebar-v2.png" height="240" alt="BarkBark Music Player for Windows: Modern Sidebar layout">&nbsp;&nbsp;<img src="docs/screenshots/android-player.png" height="240" alt="BarkBark Music Player for Android: Player screen">
 
+<br>
+
+<img src="docs/screenshots/taskbar-embed.png" width="100%" alt="BarkBark Music Player embedded in BarkBark Taskbar">
+
 </div>
 
 ## Features
@@ -22,8 +26,6 @@ A fast, zero-bloat music player for **Windows** and **Android** with ReplayGain 
 **ReplayGain 2.0 (EBU R128 @ -18 LUFS):** Shared across both platforms — `Track (recommended)` default, `Album`, `Auto`, and `Off` modes, dual preamps (`+0.0 dB` default without RG), peak clipping guard, embedded tag parsing (FLAC, Ogg Vorbis, Opus `R128_*_GAIN`, MP3 ID3v2/APEv2, M4A), and built-in **on-device** (`MediaCodec`) and **PC** (`ffmpeg ebur128`) scanners.
 
 **Embedded Taskbar Controls (Windows):** Works with **[BarkBark Taskbar (`bb-taskbar`)](https://github.com/Thmyris/bb-taskbar)** *(repository is currently private)* to dock a compact control capsule right next to your system tray instead of taking up a taskbar button. Over a local named pipe (`\\.\pipe\BBMusicPlayer_Control_v1`), it shows **Previous / Play-Pause / Next** controls with the live track title (or pause-after-track countdown), lets you click the track name to show/raise/hide the player, middle-click to play/pause, scroll to adjust volume with an inline bar (synced to your configured volume step), and right-click for quick actions. Toggle it anytime in **Options → Embed controls in BB Taskbar** (or via **Hide embedded player from taskbar** in the capsule's right-click menu).
-
-<p align="center"><img src="docs/screenshots/taskbar-embed.png" width="100%" alt="BarkBark Music Player embedded in BarkBark Taskbar showing now playing, pause-after-track countdown, and scroll-wheel volume overlay"></p>
 
 **Self-updates:** Both apps check GitHub Releases from this repository — `BBMusicPlayer-android.apk` on Android, `BBMusicPlayer-Setup-win.exe` / `BBMusicPlayer-Portable-win.zip` on Windows.
 
