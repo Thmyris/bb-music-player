@@ -32,7 +32,7 @@ namespace BBMusicPlayer
     /// </summary>
     public sealed class SpectrumAnalyzerControl : Control
     {
-        public static readonly int[] BarCountChoices = { 16, 24, 32, 48, 64, 96, 128 };
+        public static readonly int[] BarCountChoices = { 16, 24, 32, 48, 64, 96, 128, 160, 240 };
 
         private int _barCount = 64;
         private float[] _levels = new float[64];

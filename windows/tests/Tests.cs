@@ -169,7 +169,7 @@ internal static class TestRunner
                 0.15 * Math.Sin(2.0 * Math.PI * 7000.0 * t));
         }
 
-        foreach (int barCount in new[] { 32, 64, 96 })
+        foreach (int barCount in new[] { 32, 64, 96, 160, 240 })
         {
             var bins = new float[barCount];
             AudioEngine.ComputeSpectrumFromSamples(samples, bins);

@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v1.0)
 
+- **Windows — More visualizer bar options:** added **160** and **240** bar choices to the spectrum analyzer right-click menu and **Options**.
+
 - **Windows — Full-height seek bar grab area:** expanded the playback seek bar hit area to span the entire vertical bar height with no top or bottom dead gaps in both Foobar Dense and Modern Sidebar layouts (preserving the visual track position and bottom separator line).
 
 - **Windows — Clear button in search bar:** added an inline cross (`×`) button on the right side of the search box whenever text is entered so you can clear the current search in one click.
