@@ -389,6 +389,8 @@ namespace BBMusicPlayer
         private readonly Brush _thumbGlow = new SolidBrush(Color.FromArgb(70, UiPalette.AccentBright));
 
         public event Action<long> SeekCommitted;
+        public bool DrawBottomBorder { get; set; }
+        public int TrackCenterOffsetY { get; set; }
 
         public ModernSeekBar()
         {
@@ -469,7 +471,8 @@ namespace BBMusicPlayer
             int pad = Pad;
             bool hot = _hovered || _dragging;
             float trackH = hot ? Gfx.S(5) : Gfx.S(4);
-            float trackY = (h - trackH) / 2f;
+            float cy = TrackCenterOffsetY > 0 ? TrackCenterOffsetY : (h / 2f);
+            float trackY = cy - trackH / 2f;
             int span = Math.Max(1, w - pad * 2);
 
             double frac = _durationMs > 0
@@ -488,9 +491,15 @@ namespace BBMusicPlayer
             {
                 float r = Gfx.S(6.5f);
                 float cx = pad + fillW;
-                float cy = h / 2f;
                 g.FillEllipse(_thumbGlow, cx - r - Gfx.S(3), cy - r - Gfx.S(3), (r + Gfx.S(3)) * 2, (r + Gfx.S(3)) * 2);
                 g.FillEllipse(_thumbBrush, cx - r, cy - r, r * 2, r * 2);
+            }
+
+            if (DrawBottomBorder && h > 0)
+            {
+                g.SmoothingMode = SmoothingMode.None;
+                using (var p = new Pen(UiPalette.Border))
+                    g.DrawLine(p, 0, h - 1, w, h - 1);
             }
         }
 

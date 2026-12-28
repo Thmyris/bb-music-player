@@ -574,7 +574,9 @@ namespace BBMusicPlayer
 
             _seekBar.Dock = DockStyle.None;
             _seekBar.BackColor = UiPalette.BgSurfaceAlt;
-            _seekBar.Height = S(18);
+            _seekBar.DrawBottomBorder = true;
+            _seekBar.TrackCenterOffsetY = 0;
+            _seekBar.Height = _audioBar.Height;
 
             _audioBar.Controls.AddRange(new Control[] { _timeLeft, _seekBar, _timeRight });
             _audioBar.Resize += (s, e) => LayoutFoobarControlBars();
@@ -711,7 +713,7 @@ namespace BBMusicPlayer
                     _timeRight.SetBounds(Math.Max(seekLeft + timeW, seekRight - timeW), (h - S(18)) / 2, timeW, S(18));
                     int sbX = _timeLeft.Right + S(6);
                     int sbW = Math.Max(S(60), _timeRight.Left - S(6) - sbX);
-                    _seekBar.SetBounds(sbX, (h - _seekBar.Height) / 2, sbW, _seekBar.Height);
+                    _seekBar.SetBounds(sbX, 0, sbW, h);
                 }
             }
         }
@@ -766,6 +768,7 @@ namespace BBMusicPlayer
             _modernPlayBtn.BackColor = UiPalette.BgDock;
             _seekBar.Dock = DockStyle.None;
             _seekBar.BackColor = UiPalette.BgDock;
+            _seekBar.DrawBottomBorder = false;
             _rgPillBtn.Height = S(26);
             _rgPillBtn.Font = new Font("Segoe UI Semibold", 8f);
             _delayPillBtn.Height = S(26);
@@ -932,12 +935,15 @@ namespace BBMusicPlayer
             _modOrderBtn.Location = new Point(_modNextBtn.Right + gap, by);
 
             int seekY = rowY + _modernPlayBtn.Height + S(4);
+            int seekTop = rowY + _modernPlayBtn.Height;
+            int seekH = Math.Max(S(18), h - seekTop);
             int timeW = S(40);
             int seekRightEdge = Math.Min(centerX + centerW, pillsLeft - S(14));
             int actualCenterW = Math.Max(S(140), seekRightEdge - centerX);
             _timeLeft.SetBounds(centerX, seekY, timeW, S(18));
             _timeRight.SetBounds(centerX + actualCenterW - timeW, seekY, timeW, S(18));
-            _seekBar.SetBounds(centerX + timeW + S(2), seekY, Math.Max(S(40), actualCenterW - timeW * 2 - S(4)), _seekBar.Height);
+            _seekBar.TrackCenterOffsetY = (seekY + S(9)) - seekTop;
+            _seekBar.SetBounds(centerX + timeW + S(2), seekTop, Math.Max(S(40), actualCenterW - timeW * 2 - S(4)), seekH);
 
             int art = S(56);
             _nowArt.SetBounds(S(14), (h - art) / 2, art, art);
