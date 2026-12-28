@@ -225,6 +225,9 @@ namespace BBMusicPlayer
         private readonly Brush _thumbHotBrush = new SolidBrush(UiPalette.AccentBright);
 
         public event Action<float> VolumeChanged;
+        public event Action DragEnded;
+
+        public bool IsDragging { get { return _dragging; } }
 
         public float Value
         {
@@ -266,8 +269,20 @@ namespace BBMusicPlayer
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            _dragging = false;
-            Invalidate();
+            if (_dragging && e.Button == MouseButtons.Left)
+            {
+                _dragging = false;
+                Invalidate();
+                var d = DragEnded;
+                if (d != null) d();
+            }
+            else if (_dragging && (Control.MouseButtons & MouseButtons.Left) == 0)
+            {
+                _dragging = false;
+                Invalidate();
+                var d = DragEnded;
+                if (d != null) d();
+            }
         }
 
         private float _wheelStep = 0.03f;

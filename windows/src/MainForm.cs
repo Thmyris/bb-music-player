@@ -72,6 +72,10 @@ namespace BBMusicPlayer
 
         private string _headerTitle = "";
         private string _lastTech = "";
+        private int _lastVolPct = -1;
+        private Glyph _lastVolGlyph = (Glyph)(-1);
+        private string _lastRgText = "";
+        private Color _lastRgColor = Color.Empty;
         private float _preMuteVolume = 0.85f;
         private bool _isMuted;
 
@@ -1219,8 +1223,9 @@ namespace BBMusicPlayer
                 if (v > 0.01f) _preMuteVolume = v;
                 _settings.Volume = v;
                 UpdateVolumeUi();
-                UpdateGainAndStatus();
+                _engine.SetVolume(v);
             };
+            _volumeCtrl.DragEnded += () => UpdateVolumeUi(true);
 
             _seekBar.SeekCommitted += posMs =>
             {
@@ -1332,7 +1337,7 @@ namespace BBMusicPlayer
             _settings.Volume = next;
             _volumeCtrl.Value = next;
             UpdateVolumeUi();
-            UpdateGainAndStatus();
+            _engine.SetVolume(next);
         }
 
         private void ToggleMute()
@@ -1352,7 +1357,7 @@ namespace BBMusicPlayer
                 _volumeCtrl.Value = 0f;
             }
             UpdateVolumeUi();
-            UpdateGainAndStatus();
+            _engine.SetVolume(_settings.Volume);
         }
 
         private void SeekRelative(long deltaMs)
@@ -1365,13 +1370,27 @@ namespace BBMusicPlayer
             try { _engine.Play(_playingTrack.FilePath, target); UpdateTransportUi(); } catch { }
         }
 
-        private void UpdateVolumeUi()
+        private void UpdateVolumeUi(bool forceTooltip = false)
         {
             float v = _settings.Volume;
             int pct = (int)Math.Round(v * 100);
-            _volPct.Text = pct + "%";
-            _volTip.SetToolTip(_volumeCtrl, "Volume " + pct + "%");
-            _volIcon.Glyph = v <= 0.001f ? Glyph.VolumeOff : (v < 0.5f ? Glyph.VolumeLow : Glyph.VolumeHigh);
+            if (pct != _lastVolPct)
+            {
+                _lastVolPct = pct;
+                _volPct.Text = pct + "%";
+                if (!_volumeCtrl.IsDragging)
+                    _volTip.SetToolTip(_volumeCtrl, "Volume " + pct + "%");
+            }
+            else if (forceTooltip && !_volumeCtrl.IsDragging)
+            {
+                _volTip.SetToolTip(_volumeCtrl, "Volume " + pct + "%");
+            }
+            Glyph glyph = v <= 0.001f ? Glyph.VolumeOff : (v < 0.5f ? Glyph.VolumeLow : Glyph.VolumeHigh);
+            if (glyph != _lastVolGlyph)
+            {
+                _lastVolGlyph = glyph;
+                _volIcon.Glyph = glyph;
+            }
         }
 
         private void OpenOptionsDialog()
@@ -2332,10 +2351,12 @@ namespace BBMusicPlayer
                 isShuffle);
             _engine.SetVolumeAndGain(_settings.Volume, _currentAppliedGain.LinearMultiplier);
 
+            string rgText;
+            Color rgColor;
             if (_settings.ReplayGain.Mode == ReplayGainMode.Off)
             {
-                _rgPillBtn.Text = "RG Off";
-                _rgPillBtn.ForeColor = UiPalette.TextMuted;
+                rgText = "RG Off";
+                rgColor = UiPalette.TextMuted;
             }
             else
             {
@@ -2351,9 +2372,19 @@ namespace BBMusicPlayer
                     // Display Opus R128 gain relative to +0.0 dB while background DSP keeps the full -23 -> -18 LUFS normalization.
                     displayDb -= 5.0f;
                 }
-                _rgPillBtn.Text = string.Format("{0}: {1:+0.0;-0.0;+0.0} dB{2}",
+                rgText = string.Format("{0}: {1:+0.0;-0.0;+0.0} dB{2}",
                     src, displayDb, clip);
-                _rgPillBtn.ForeColor = UiPalette.AccentBright;
+                rgColor = UiPalette.AccentBright;
+            }
+            if (rgText != _lastRgText)
+            {
+                _lastRgText = rgText;
+                _rgPillBtn.Text = rgText;
+            }
+            if (rgColor != _lastRgColor)
+            {
+                _lastRgColor = rgColor;
+                _rgPillBtn.ForeColor = rgColor;
             }
         }
 
@@ -2896,7 +2927,7 @@ namespace BBMusicPlayer
                     _settings.Volume = v;
                     _volumeCtrl.Value = v;
                     UpdateVolumeUi();
-                    UpdateGainAndStatus();
+                    _engine.SetVolume(v);
                     break;
                 }
                 case "vol_delta": AdjustVolume((float)value); break;

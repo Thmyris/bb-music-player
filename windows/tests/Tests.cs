@@ -36,6 +36,7 @@ internal static class TestRunner
             Run("TrackDelay settings normalization, random range & formatting", TestTrackDelay);
             Run("AudioTagReader extensions & track IDs", TestTagReaderHelpers);
             Run("Spectrum FFT interpolation (no flat bass plateaus, variable bar counts)", TestSpectrumFft);
+            Run("AudioEngine async coalescing volume writer & smooth PCM gain ramp", TestAsyncVolumeCoalescingAndRamp);
             Run("Playlist multi-select, drag reorder, and shuffle", TestPlaylistMultiSelectAndReorder);
             Run("Hover mouse Back/Forward navigation & global hotkey precedence", TestHoverMouseNavigation);
             Run("PipeControlServer loopback handles write-first and read-first clients", TestPipeLoopback);
@@ -636,6 +637,82 @@ internal static class TestRunner
         {
             TryCleanupTestTemp(baseDir);
         }
+    }
+
+    private static void TestAsyncVolumeCoalescingAndRamp()
+    {
+        using (var engine = new AudioEngine())
+        {
+            var received = new List<uint>();
+            var firstEntered = new ManualResetEventSlim(false);
+            var releaseFirst = new ManualResetEventSlim(false);
+            var allDone = new ManualResetEventSlim(false);
+            int expectedFinal = 0;
+
+            engine.SetVolumeSinkForTest(packed =>
+            {
+                int idx;
+                lock (received)
+                {
+                    received.Add(packed);
+                    idx = received.Count;
+                }
+                if (idx == 1)
+                {
+                    firstEntered.Set();
+                    releaseFirst.Wait(3000);
+                }
+                else
+                {
+                    uint low = packed & 0xFFFF;
+                    if (Math.Abs((int)low - expectedFinal) <= 1) allDone.Set();
+                }
+                return 0;
+            });
+
+            // 1. Rapid burst of 200 updates must return immediately without blocking on a stalled sink.
+            var sw = Stopwatch.StartNew();
+            engine.SetVolume(0.10f);
+            Assert(firstEntered.Wait(1000), "Volume worker should invoke sink for first update");
+
+            for (int i = 1; i <= 200; i++)
+            {
+                engine.SetVolume(i / 200f);
+            }
+            sw.Stop();
+            Assert(sw.ElapsedMilliseconds < 50, "SetVolume burst should be non-blocking, took " + sw.ElapsedMilliseconds + " ms");
+
+            // Expected final packed value for slider=1.0 -> linear=1.0 -> 65535
+            expectedFinal = 65535;
+            releaseFirst.Set();
+            Assert(allDone.Wait(2000), "Volume worker should apply coalesced final value");
+
+            lock (received)
+            {
+                Assert(received.Count == 2, "Expected 201 rapid updates to coalesce to 2 calls (1 in-flight + 1 latest), got " + received.Count);
+                Assert((received[1] & 0xFFFF) == 65535, "Final applied volume should be 65535, got " + (received[1] & 0xFFFF));
+            }
+        }
+
+        // 2. Software fallback gain ramp transitions smoothly instead of stepping instantaneously.
+        int frames = 512;
+        byte[] pcm = new byte[frames * 4];
+        short sampleVal = 10000;
+        for (int f = 0; f < frames; f++)
+        {
+            pcm[f * 4] = (byte)(sampleVal & 0xFF);
+            pcm[f * 4 + 1] = (byte)((sampleVal >> 8) & 0xFF);
+            pcm[f * 4 + 2] = (byte)(sampleVal & 0xFF);
+            pcm[f * 4 + 3] = (byte)((sampleVal >> 8) & 0xFF);
+        }
+        float finalGain = AudioEngine.ApplyPcmGainRamp(pcm, pcm.Length, 0.0f, 1.0f);
+        Assert(Math.Abs(finalGain - 1.0f) < 0.0001f, "Final gain should equal target gain");
+        short firstOut = (short)(pcm[0] | (pcm[1] << 8));
+        short midOut = (short)(pcm[127 * 4] | (pcm[127 * 4 + 1] << 8));
+        short lastOut = (short)(pcm[511 * 4] | (pcm[511 * 4 + 1] << 8));
+        Assert(firstOut > 0 && firstOut < 100, "Ramp should start smoothly near 0, got " + firstOut);
+        Assert(midOut > 4800 && midOut < 5200, "Ramp midpoint should be ~5000, got " + midOut);
+        Assert(lastOut == 10000, "Post-ramp samples should reach full target gain, got " + lastOut);
     }
 
     private static void TryCleanupTestTemp(string dir)

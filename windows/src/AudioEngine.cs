@@ -41,6 +41,16 @@ namespace BBMusicPlayer
         private volatile float _volumeLinear = 0.72f;
         private volatile float _rgMultiplier = 1.0f;
         private volatile bool _hwVolumeActive;
+        private float _lastSwGain = 0.72f;
+
+        // Wait-free latest-value-wins volume writer so rapid slider drags never block the UI thread
+        // on synchronous WinMM/audiosrv RPCs while keeping waveOut hardware volume latency ~0 ms.
+        private readonly object _hwVolLock = new object();
+        private readonly AutoResetEvent _hwVolEvent = new AutoResetEvent(false);
+        private long _pendingHwVolume = -1L;
+        private long _lastSentHwVolume = -1L;
+        private Thread _hwVolThread;
+        private volatile Func<uint, int> _hwVolumeSink;
 
         private long _positionBaseMs;
         private long _playedBytes;
@@ -72,18 +82,83 @@ namespace BBMusicPlayer
             _jobHandle = CreateKillOnCloseJob();
         }
 
+        public void SetVolume(float sliderVolume)
+        {
+            _volumeLinear = ReplayGainCalculator.PerceptualVolume(sliderVolume);
+            QueueHwVolume(PackWaveVolume(_volumeLinear));
+        }
+
         public void SetVolumeAndGain(float sliderVolume, float replayGainMultiplier)
         {
             _volumeLinear = ReplayGainCalculator.PerceptualVolume(sliderVolume);
             _rgMultiplier = Math.Max(0f, Math.Min(8f, replayGainMultiplier));
-            lock (_sync)
+            QueueHwVolume(PackWaveVolume(_volumeLinear));
+        }
+
+        private void QueueHwVolume(uint packed)
+        {
+            if (_disposed) return;
+            if (_hWaveOut == IntPtr.Zero && _hwVolumeSink == null) return;
+            Interlocked.Exchange(ref _pendingHwVolume, (long)packed);
+            EnsureVolumeWorker();
+            try { _hwVolEvent.Set(); } catch { }
+        }
+
+        private void EnsureVolumeWorker()
+        {
+            if (_hwVolThread != null) return;
+            lock (_hwVolLock)
             {
-                if (_hWaveOut != IntPtr.Zero)
+                if (_hwVolThread != null || _disposed) return;
+                _hwVolThread = new Thread(VolumeWorkerLoop)
                 {
-                    // Apply volume directly on the waveOut stream for 0 ms latency.
-                    _hwVolumeActive = (waveOutSetVolume(_hWaveOut, PackWaveVolume(_volumeLinear)) == 0);
+                    IsBackground = true,
+                    Name = "BBMusicVolume",
+                    Priority = ThreadPriority.AboveNormal,
+                };
+                _hwVolThread.Start();
+            }
+        }
+
+        private void VolumeWorkerLoop()
+        {
+            while (!_disposed)
+            {
+                try { _hwVolEvent.WaitOne(); }
+                catch { break; }
+                if (_disposed) break;
+
+                while (!_disposed)
+                {
+                    long pending = Interlocked.Exchange(ref _pendingHwVolume, -1L);
+                    if (pending < 0) break;
+                    if (pending == Volatile.Read(ref _lastSentHwVolume)) continue;
+
+                    var sink = _hwVolumeSink;
+                    if (sink != null)
+                    {
+                        int rc = sink((uint)pending);
+                        if (rc == 0) Volatile.Write(ref _lastSentHwVolume, pending);
+                        continue;
+                    }
+
+                    lock (_hwVolLock)
+                    {
+                        if (_hWaveOut == IntPtr.Zero) break;
+                        int rc = waveOutSetVolume(_hWaveOut, (uint)pending);
+                        _hwVolumeActive = (rc == 0);
+                        if (rc == 0) Volatile.Write(ref _lastSentHwVolume, pending);
+                    }
                 }
             }
+        }
+
+        /// <summary>Installs a test sink for the async coalescing volume dispatcher (no audio device opened).</summary>
+        public void SetVolumeSinkForTest(Func<uint, int> sink)
+        {
+            _hwVolumeSink = sink;
+            Volatile.Write(ref _lastSentHwVolume, -1L);
+            Interlocked.Exchange(ref _pendingHwVolume, -1L);
         }
 
         private static uint PackWaveVolume(float linear)
@@ -308,8 +383,16 @@ namespace BBMusicPlayer
                 lock (_sync)
                 {
                     if (_stopRequested || sid != _sessionId) return;
-                    _hWaveOut = hWave;
-                    _hwVolumeActive = (waveOutSetVolume(hWave, PackWaveVolume(_volumeLinear)) == 0);
+                    lock (_hwVolLock)
+                    {
+                        _hWaveOut = hWave;
+                        Interlocked.Exchange(ref _pendingHwVolume, -1L);
+                        uint packed = PackWaveVolume(_volumeLinear);
+                        int rc = waveOutSetVolume(hWave, packed);
+                        _hwVolumeActive = (rc == 0);
+                        Volatile.Write(ref _lastSentHwVolume, _hwVolumeActive ? (long)packed : -1L);
+                        _lastSwGain = _hwVolumeActive ? _rgMultiplier : (_volumeLinear * _rgMultiplier);
+                    }
                 }
 
                 for (int i = 0; i < BufferCount; i++)
@@ -441,8 +524,16 @@ namespace BBMusicPlayer
                     }
                     if (_hWaveOut == hWave)
                     {
-                        _hWaveOut = IntPtr.Zero;
-                        _hwVolumeActive = false;
+                        lock (_hwVolLock)
+                        {
+                            if (_hWaveOut == hWave)
+                            {
+                                _hWaveOut = IntPtr.Zero;
+                                _hwVolumeActive = false;
+                                Volatile.Write(ref _lastSentHwVolume, -1L);
+                                Interlocked.Exchange(ref _pendingHwVolume, -1L);
+                            }
+                        }
                     }
                 }
 
@@ -478,15 +569,51 @@ namespace BBMusicPlayer
             }
         }
 
+        /// <summary>
+        /// Linearly ramps 16-bit stereo PCM gain over up to 256 frames (~5.3 ms @ 48 kHz)
+        /// so software fallback volume changes never click or zipper.
+        /// </summary>
+        public static float ApplyPcmGainRamp(byte[] buf, int byteCount, float startGain, float endGain)
+        {
+            int frames = byteCount / 4;
+            int rampFrames = Math.Min(frames, 256);
+            bool ramping = rampFrames > 0 && Math.Abs(endGain - startGain) > 0.0005f;
+            float invRamp = ramping ? (1f / rampFrames) : 0f;
+            int i = 0;
+            for (int f = 0; f < frames; f++)
+            {
+                float g = (ramping && f < rampFrames) ? (startGain + (endGain - startGain) * ((f + 1) * invRamp)) : endGain;
+                short sL = (short)(buf[i] | (buf[i + 1] << 8));
+                short sR = (short)(buf[i + 2] | (buf[i + 3] << 8));
+                float fL = sL * g;
+                float fR = sR * g;
+                int oL = fL > 32767f ? 32767 : (fL < -32768f ? -32768 : (int)fL);
+                int oR = fR > 32767f ? 32767 : (fR < -32768f ? -32768 : (int)fR);
+                buf[i] = (byte)(oL & 0xFF);
+                buf[i + 1] = (byte)((oL >> 8) & 0xFF);
+                buf[i + 2] = (byte)(oR & 0xFF);
+                buf[i + 3] = (byte)((oR >> 8) & 0xFF);
+                i += 4;
+            }
+            return endGain;
+        }
+
         private void ApplyGainAndFeedFft(byte[] buf, int byteCount)
         {
-            // When waveOutSetVolume is active, volume applies at 0 ms latency in the audio stream;
+            // When waveOutSetVolume is active, volume applies directly on the waveOut stream;
             // only apply ReplayGain in PCM so we never double-attenuate.
-            float gain = _hwVolumeActive ? _rgMultiplier : (_volumeLinear * _rgMultiplier);
+            float rg = _rgMultiplier;
+            float targetGain = _hwVolumeActive ? rg : (_volumeLinear * rg);
+            float startGain = _lastSwGain;
             int ringPos = _fftRingPos;
+            int frames = byteCount / 4;
+            int rampFrames = Math.Min(frames, 256);
+            bool ramping = rampFrames > 0 && Math.Abs(targetGain - startGain) > 0.0005f;
+            float invRamp = ramping ? (1f / rampFrames) : 0f;
             int i = 0;
-            while (i + 3 < byteCount)
+            for (int f = 0; f < frames; f++)
             {
+                float gain = (ramping && f < rampFrames) ? (startGain + (targetGain - startGain) * ((f + 1) * invRamp)) : targetGain;
                 short sL = (short)(buf[i] | (buf[i + 1] << 8));
                 short sR = (short)(buf[i + 2] | (buf[i + 3] << 8));
 
@@ -503,12 +630,13 @@ namespace BBMusicPlayer
                 buf[i + 3] = (byte)((oR >> 8) & 0xFF);
 
                 // Feed post-RG (pre-volume so spectrum stays lively at low volume) mono mix into FFT ring
-                float mono = ((sL + sR) * 0.5f * _rgMultiplier) / 32768f;
+                float mono = ((sL + sR) * 0.5f * rg) / 32768f;
                 _fftRing[ringPos] = mono;
                 ringPos = (ringPos + 1) & (FftSize - 1);
 
                 i += 4;
             }
+            _lastSwGain = targetGain;
             Volatile.Write(ref _fftRingPos, ringPos);
         }
 
@@ -580,6 +708,11 @@ namespace BBMusicPlayer
             if (_disposed) return;
             _disposed = true;
             Stop();
+            try { _hwVolEvent.Set(); } catch { }
+            var volThread = _hwVolThread;
+            bool volExited = volThread == null || volThread == Thread.CurrentThread || volThread.Join(500);
+            _hwVolThread = null;
+            if (volExited) _hwVolEvent.Dispose();
             if (_jobHandle != IntPtr.Zero)
             {
                 CloseHandle(_jobHandle);
