@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v0.26)
 
+- **Windows — Reliable first-click restore from embedded taskbar capsule:** updated `ShowFromBackground()` to force foreground focus (attaching to the foreground input queue with an Alt-tap foreground-lock fallback) and guarded `toggle_window` so clicking while the player is behind another window raises it instead of hiding it.
+
 - **Windows — Cleaner Track Info format readout:** removed the sample-rate suffix (`kHz`) from the Modern Sidebar **Track Info** card so **Format** shows codec and bitrate only (Properties metadata is unchanged).
 
 ## v0.26 (2026-12-27)

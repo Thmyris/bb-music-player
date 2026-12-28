@@ -219,6 +219,26 @@ namespace BBMusicPlayer
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsHungAppWindow(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int pid);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -2778,12 +2798,72 @@ namespace BBMusicPlayer
             PushPipeState(true);
         }
 
+        private bool IsWindowForeground()
+        {
+            if (PipeControlServer.DisableInTests || !IsHandleCreated) return true;
+            try { return GetForegroundWindow() == Handle; }
+            catch { return false; }
+        }
+
+        private void ForceForegroundWindow()
+        {
+            if (PipeControlServer.DisableInTests || !IsHandleCreated) return;
+            const int SW_SHOW = 5, SW_RESTORE = 9;
+            const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002;
+            const byte VK_MENU = 0x12;
+            const uint KEYEVENTF_EXTENDEDKEY = 0x0001, KEYEVENTF_KEYUP = 0x0002;
+            IntPtr HWND_TOP = IntPtr.Zero;
+
+            try
+            {
+                if (IsIconic(Handle)) ShowWindow(Handle, SW_RESTORE);
+                else ShowWindow(Handle, SW_SHOW);
+
+                IntPtr fg = GetForegroundWindow();
+                uint curTid = GetCurrentThreadId();
+                int fgPid;
+                uint fgTid = (fg != IntPtr.Zero && fg != Handle && !IsHungAppWindow(fg))
+                    ? GetWindowThreadProcessId(fg, out fgPid)
+                    : 0;
+                bool attached = false;
+                try
+                {
+                    if (fgTid != 0 && fgTid != curTid)
+                        attached = AttachThreadInput(curTid, fgTid, true);
+                    SetWindowPos(Handle, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                    BringWindowToTop(Handle);
+                    SetForegroundWindow(Handle);
+                }
+                finally
+                {
+                    if (attached) AttachThreadInput(curTid, fgTid, false);
+                }
+
+                if (GetForegroundWindow() != Handle)
+                {
+                    // Alt tap clears Windows' foreground lock timeout when invoked from a background pipe command.
+                    keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+                    keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    SetWindowPos(Handle, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                    BringWindowToTop(Handle);
+                    SetForegroundWindow(Handle);
+                }
+            }
+            catch { }
+        }
+
         private void ShowFromBackground()
         {
             _hiddenToBackground = false;
             SyncTaskbarAndTrayState();
-            if (!Visible) Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            _syncingTaskbar = true;
+            try
+            {
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                if (!Visible) Show();
+            }
+            finally { _syncingTaskbar = false; }
+            ForceForegroundWindow();
             Activate();
             BringToFront();
             PushPipeState(true);
@@ -2847,8 +2927,10 @@ namespace BBMusicPlayer
                 case "show": ShowFromBackground(); break;
                 case "hide": HideToBackground(); break;
                 case "toggle_window":
-                    if (Visible && !_hiddenToBackground && WindowState != FormWindowState.Minimized) HideToBackground();
-                    else ShowFromBackground();
+                    if (Visible && !_hiddenToBackground && WindowState != FormWindowState.Minimized && IsWindowForeground())
+                        HideToBackground();
+                    else
+                        ShowFromBackground();
                     break;
                 case "exit": Close(); return;
             }
