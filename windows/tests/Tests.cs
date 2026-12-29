@@ -193,6 +193,27 @@ internal static class TestRunner
             Assert(nonZero >= barCount / 6, "Expected active spectrum bars for count " + barCount + ", got " + nonZero);
             Assert(maxRun <= 2, "Adjacent spectrum bars plateaued identically (run=" + maxRun + ") for count " + barCount);
         }
+
+        // Verify adjacent drawn spectrum bars always have at least a 1 px gap across narrow & wide widths.
+        foreach (int plotW in new[] { 200, 320, 454, 479, 600, 720, 1000 })
+        {
+            foreach (int barCount in SpectrumAnalyzerControl.BarCountChoices)
+            {
+                int barW, gap;
+                int drawCount = SpectrumAnalyzerControl.ComputeBarLayout(plotW, barCount, out barW, out gap);
+                Assert(drawCount >= 1 && drawCount <= barCount, "Invalid drawCount=" + drawCount + " for plotW=" + plotW + " count=" + barCount);
+                Assert(barW >= 1 && gap >= 1, "Invalid barW/gap for plotW=" + plotW + " count=" + barCount);
+                int prevRight = -1;
+                for (int i = 0; i < drawCount; i++)
+                {
+                    int x = SpectrumAnalyzerControl.GetBarX(i, drawCount, plotW, barW);
+                    Assert(x >= 0 && x + barW <= plotW, "Bar out of bounds for plotW=" + plotW + " count=" + barCount + " i=" + i);
+                    if (i > 0)
+                        Assert(x - prevRight >= gap, "Adjacent spectrum bars touched/blended: plotW=" + plotW + " count=" + barCount + " i=" + i + " gap=" + (x - prevRight));
+                    prevRight = x + barW;
+                }
+            }
+        }
     }
 
     private static void TestPlaylistMultiSelectAndReorder()

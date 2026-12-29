@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v1.0)
 
+- **Windows — Prevent spectrum bars from blending together:** guaranteed at least a 1 px gap between adjacent spectrum bars across all widths and bar counts (including 160 and 240), capping drawn columns with max-pooling when the panel is narrower than 2 px per bar so bars never merge into thick blocks.
+
 - **Windows — More visualizer bar options:** added **160** and **240** bar choices to the spectrum analyzer right-click menu and **Options**.
 
 - **Windows — Full-height seek bar grab area:** expanded the playback seek bar hit area to span the entire vertical bar height with no top or bottom dead gaps in both Foobar Dense and Modern Sidebar layouts (preserving the visual track position and bottom separator line).

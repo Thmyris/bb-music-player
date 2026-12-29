@@ -170,14 +170,22 @@ namespace BBMusicPlayer
                 }
             }
             int count = _barCount;
-            float step = (float)plotW / count;
-            int gap = step >= 6 ? 2 : (step >= 3 ? 1 : 0);
-            int barW = Math.Max(1, (int)Math.Floor(step) - gap);
+            int barW, gap;
+            int drawCount = ComputeBarLayout(plotW, count, out barW, out gap);
 
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < drawCount; i++)
             {
-                int x = padX + (int)Math.Floor(i * step);
-                float lv = _levels[i];
+                int b0 = i * count / drawCount;
+                int b1 = Math.Max(b0 + 1, (i + 1) * count / drawCount);
+                if (b1 > count) b1 = count;
+                float lv = 0f, pk = 0f;
+                for (int b = b0; b < b1; b++)
+                {
+                    if (_levels[b] > lv) lv = _levels[b];
+                    if (_peaks[b] > pk) pk = _peaks[b];
+                }
+
+                int x = padX + GetBarX(i, drawCount, plotW, barW);
                 if (lv > 0.004f)
                 {
                     int bh = Math.Max(2, (int)Math.Round(lv * plotH));
@@ -188,13 +196,47 @@ namespace BBMusicPlayer
                     g.FillRectangle(_restBrush, x, baseY - 2, barW, 2);
                 }
 
-                float pk = _peaks[i];
                 if (pk > 0.015f)
                 {
                     int py = baseY - (int)Math.Round(pk * plotH);
                     g.FillRectangle(_peakBrush, x, Math.Max(top, py - 3), barW, 2);
                 }
             }
+        }
+
+        public static int ComputeBarLayout(int plotW, int count, out int barW, out int gap)
+        {
+            if (plotW <= 1 || count <= 0)
+            {
+                barW = 1;
+                gap = 0;
+                return Math.Max(0, Math.Min(count, plotW));
+            }
+            int maxBars = Math.Max(1, (plotW + 1) / 2);
+            int drawCount = Math.Min(count, maxBars);
+            if (drawCount <= 1)
+            {
+                barW = plotW;
+                gap = 0;
+                return 1;
+            }
+            float step = (float)plotW / drawCount;
+            int minGap = step >= 6f ? 2 : 1;
+            int maxBarW = (plotW - (drawCount - 1) * minGap) / drawCount;
+            if (maxBarW < 1)
+            {
+                minGap = 1;
+                maxBarW = (plotW - (drawCount - 1)) / drawCount;
+            }
+            barW = Math.Max(1, maxBarW);
+            gap = minGap;
+            return drawCount;
+        }
+
+        public static int GetBarX(int index, int drawCount, int plotW, int barW)
+        {
+            if (drawCount <= 1) return 0;
+            return (int)Math.Round((double)index * (plotW - barW) / (drawCount - 1));
         }
 
         protected override void Dispose(bool disposing)
