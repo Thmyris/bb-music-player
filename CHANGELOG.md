@@ -4,6 +4,8 @@ Items under **Unreleased** become the next release's notes.
 
 ## Unreleased (since v1.0)
 
+- **Windows — Fix mouse Back/Forward buttons inside the app:** moved low-level mouse/keyboard hooks onto a dedicated background message-pump thread (so UI-thread stalls can no longer cause Windows to silently drop the hook), and added direct in-app handling for `WM_XBUTTONDOWN`/`WM_XBUTTONDBLCLK`/`WM_NCXBUTTONDOWN`, `WM_APPCOMMAND` (`BrowserBackward`/`BrowserForward`), and `BrowserBack`/`BrowserForward` keys (covering mouse software like Logi Options+ and G HUB as well as rapid double-clicks and title-bar clicks without double-firing).
+
 - **Windows — Prevent spectrum bars from blending together:** guaranteed at least a 1 px gap between adjacent spectrum bars across all widths and bar counts (including 160 and 240), capping drawn columns with max-pooling when the panel is narrower than 2 px per bar so bars never merge into thick blocks.
 
 - **Windows — More visualizer bar options:** added **160** and **240** bar choices to the spectrum analyzer right-click menu and **Options**.

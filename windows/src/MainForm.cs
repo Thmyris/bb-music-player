@@ -18,6 +18,8 @@ namespace BBMusicPlayer
         private readonly List<Playlist> _playlists;
         private readonly Random _rng = new Random();
         private readonly GlobalHotkeyManager _hotkeys;
+        private readonly MouseNavMessageFilter _mouseNavFilter;
+        private bool _mouseNavFilterInstalled;
         private readonly DarkMenuRenderer _menuRenderer = new DarkMenuRenderer();
 
         // Shared interactive controls reused across layout switches
@@ -162,6 +164,9 @@ namespace BBMusicPlayer
             try { if (Icon != null) using (var ic = new Icon(Icon, 32, 32)) _brandBmp = ic.ToBitmap(); } catch { }
 
             _hotkeys = new GlobalHotkeyManager(this, HandleGlobalAction);
+            _mouseNavFilter = new MouseNavMessageFilter(this);
+            Application.AddMessageFilter(_mouseNavFilter);
+            _mouseNavFilterInstalled = true;
 
             BuildTrackContextMenu();
             BuildOrderMenu();
@@ -209,6 +214,10 @@ namespace BBMusicPlayer
         }
 
         internal bool SkipSaveOnCloseForTest { get; set; }
+        internal Action<string> ActionObserverForTest { get; set; }
+        internal GlobalHotkeyManager HotkeysForTest { get { return _hotkeys; } }
+        internal Control PlaylistViewForTest { get { return _playlistView; } }
+        internal Control SpectrumForTest { get { return _spectrum; } }
 
         internal void SetLayoutForTest(UiLayout layout)
         {
@@ -219,10 +228,18 @@ namespace BBMusicPlayer
 
         // --- Custom title bar: keep native frame (snap, shadow, resize, animations) without OS caption ---
         private const int WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084;
+        private const int WM_NCXBUTTONDOWN = 0x00AB, WM_NCXBUTTONUP = 0x00AC, WM_NCXBUTTONDBLCLK = 0x00AD;
+        private const int WM_XBUTTONDOWN = 0x020B, WM_XBUTTONUP = 0x020C, WM_XBUTTONDBLCLK = 0x020D;
+        private const int WM_APPCOMMAND = 0x0319;
+        private const int APPCOMMAND_BROWSER_BACKWARD = 1, APPCOMMAND_BROWSER_FORWARD = 2;
+        private const int FAPPCOMMAND_MASK = 0xF000, FAPPCOMMAND_MOUSE = 0x8000, FAPPCOMMAND_KEY = 0x0000;
         private const int HTCLIENT = 1, HTCAPTION = 2, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14;
+        private const uint GA_ROOT = 2;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -281,7 +298,107 @@ namespace BBMusicPlayer
                 }
                 return;
             }
+            if (m.Msg == WM_XBUTTONDOWN || m.Msg == WM_XBUTTONDBLCLK ||
+                m.Msg == WM_NCXBUTTONDOWN || m.Msg == WM_NCXBUTTONDBLCLK)
+            {
+                int xBtn = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                if (TryHandleInAppXButton(xBtn))
+                {
+                    m.Result = (IntPtr)1;
+                    return;
+                }
+            }
+            if (m.Msg == WM_APPCOMMAND && TryHandleAppCommand(m.LParam))
+            {
+                m.Result = (IntPtr)1;
+                return;
+            }
             base.WndProc(ref m);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if ((keyData == Keys.BrowserBack || keyData == Keys.BrowserForward) &&
+                _hotkeys != null && !_hotkeys.Suspended && _hotkeys.HoverMouseNavEnabled)
+            {
+                int vk = (int)keyData;
+                if (!_hotkeys.HasUnmodifiedGlobalKeyBinding(vk))
+                {
+                    HandleGlobalAction(keyData == Keys.BrowserBack ? "Prev" : "Next");
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private bool IsOwnMainWindow(IntPtr hWnd)
+        {
+            if (!IsHandleCreated || IsDisposed || hWnd == IntPtr.Zero) return false;
+            IntPtr self = Handle;
+            return hWnd == self || GetAncestor(hWnd, GA_ROOT) == self;
+        }
+
+        private bool TryHandleInAppXButton(int xBtn)
+        {
+            if (xBtn != 1 && xBtn != 2) return false;
+            if (_hotkeys == null || _hotkeys.Suspended || !_hotkeys.HoverMouseNavEnabled) return false;
+            if (Control.ModifierKeys != Keys.None) return false;
+            string btn = xBtn == 1 ? "XButton1" : "XButton2";
+            if (_hotkeys.HasUnmodifiedGlobalMouseBinding(btn)) return false;
+            HandleGlobalAction(xBtn == 1 ? "Prev" : "Next");
+            return true;
+        }
+
+        private bool TryHandleAppCommand(IntPtr lParam)
+        {
+            int hi = (int)((lParam.ToInt64() >> 16) & 0xFFFF);
+            int cmd = hi & ~FAPPCOMMAND_MASK;
+            if (cmd != APPCOMMAND_BROWSER_BACKWARD && cmd != APPCOMMAND_BROWSER_FORWARD) return false;
+            if (_hotkeys == null || _hotkeys.Suspended || !_hotkeys.HoverMouseNavEnabled) return false;
+            if (Control.ModifierKeys != Keys.None) return false;
+            int device = hi & FAPPCOMMAND_MASK;
+            string btn = cmd == APPCOMMAND_BROWSER_BACKWARD ? "XButton1" : "XButton2";
+            int vk = cmd == APPCOMMAND_BROWSER_BACKWARD
+                ? GlobalHotkeyManager.VK_BROWSER_BACK
+                : GlobalHotkeyManager.VK_BROWSER_FORWARD;
+            if (device == FAPPCOMMAND_MOUSE && _hotkeys.HasUnmodifiedGlobalMouseBinding(btn)) return false;
+            if (device == FAPPCOMMAND_KEY && _hotkeys.HasUnmodifiedGlobalKeyBinding(vk)) return false;
+            HandleGlobalAction(cmd == APPCOMMAND_BROWSER_BACKWARD ? "Prev" : "Next");
+            return true;
+        }
+
+        private sealed class MouseNavMessageFilter : IMessageFilter
+        {
+            private readonly MainForm _owner;
+            private bool _consumeX1Up;
+            private bool _consumeX2Up;
+
+            public MouseNavMessageFilter(MainForm owner) { _owner = owner; }
+
+            public bool PreFilterMessage(ref Message m)
+            {
+                int msg = m.Msg;
+                if (msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP)
+                {
+                    int upBtn = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                    if (upBtn == 1 && _consumeX1Up) { _consumeX1Up = false; return true; }
+                    if (upBtn == 2 && _consumeX2Up) { _consumeX2Up = false; return true; }
+                    return false;
+                }
+                if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONDBLCLK ||
+                    msg == WM_NCXBUTTONDOWN || msg == WM_NCXBUTTONDBLCLK)
+                {
+                    if (!_owner.IsOwnMainWindow(m.HWnd)) return false;
+                    int xBtn = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                    if (_owner.TryHandleInAppXButton(xBtn))
+                    {
+                        if (xBtn == 1) _consumeX1Up = true;
+                        else if (xBtn == 2) _consumeX2Up = true;
+                        return true;
+                    }
+                }
+                return false;
+            }
         }
 
         private static void BorderLine(Control c, bool top, bool bottom, bool right)
@@ -1318,6 +1435,8 @@ namespace BBMusicPlayer
 
         private void HandleGlobalAction(string actionId)
         {
+            var obs = ActionObserverForTest;
+            if (obs != null) { obs(actionId); return; }
             switch (actionId)
             {
                 case "PlayPause":
@@ -3011,10 +3130,20 @@ namespace BBMusicPlayer
             _pipeServer.BroadcastState(snap, force || changed);
         }
 
+        private void RemoveMouseNavFilter()
+        {
+            if (_mouseNavFilterInstalled)
+            {
+                _mouseNavFilterInstalled = false;
+                try { Application.RemoveMessageFilter(_mouseNavFilter); } catch { }
+            }
+        }
+
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
             _scanCancel = true;
             _uiTimer.Stop();
+            RemoveMouseNavFilter();
             _hotkeys.Dispose();
             if (_pipeServer != null) _pipeServer.Dispose();
             if (_trayIcon != null) { _trayIcon.Visible = false; }
@@ -3047,6 +3176,7 @@ namespace BBMusicPlayer
             if (disposing)
             {
                 _uiTimer.Dispose();
+                RemoveMouseNavFilter();
                 _hotkeys.Dispose();
                 _engine.Dispose();
                 _trackMenu.Dispose();

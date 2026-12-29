@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Pipes;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,6 +41,7 @@ internal static class TestRunner
             Run("AudioEngine async coalescing volume writer & smooth PCM gain ramp", TestAsyncVolumeCoalescingAndRamp);
             Run("Playlist multi-select, drag reorder, and shuffle", TestPlaylistMultiSelectAndReorder);
             Run("Hover mouse Back/Forward navigation & global hotkey precedence", TestHoverMouseNavigation);
+            Run("In-app mouse Back/Forward (XButton, DblClk, NC, AppCommand, BrowserKeys & hook thread)", TestInAppMouseBackForward);
             Run("PipeControlServer loopback handles write-first and read-first clients", TestPipeLoopback);
             Run("UpdaterRunner quoting & locator + UpdaterDialog hidden smoke", () => TestUpdaterHidden(outDir));
             Run("MusicFolderManager scan, cache reuse, .m3u8 & subfolder playlists", TestMusicFolderScan);
@@ -295,6 +298,158 @@ internal static class TestRunner
 
             act = mgr.ProcessMouseMessage(GlobalHotkeyManager.WM_XBUTTONDOWN, X2, 100, 100, overApp, noKeys, out sup);
             Assert(act == "PlayPause" && !sup, "Global unsuppressed XButton2 binding should win without falling back to hover Next");
+
+            // Keyboard hover fallback for mice/drivers that emit VK_BROWSER_BACK / VK_BROWSER_FORWARD
+            mgr.Configure(new List<HotkeyBinding>(), true);
+            act = mgr.ProcessKeyMessage(GlobalHotkeyManager.VK_BROWSER_BACK, () => true, noKeys, out sup);
+            Assert(act == "Prev" && sup, "Hover VK_BROWSER_BACK should dispatch Prev and suppress");
+            act = mgr.ProcessKeyMessage(GlobalHotkeyManager.VK_BROWSER_FORWARD, () => true, noKeys, out sup);
+            Assert(act == "Next" && sup, "Hover VK_BROWSER_FORWARD should dispatch Next and suppress");
+            act = mgr.ProcessKeyMessage(GlobalHotkeyManager.VK_BROWSER_BACK, () => false, noKeys, out sup);
+            Assert(act == null && !sup, "VK_BROWSER_BACK outside app should be ignored");
+            act = mgr.ProcessKeyMessage(GlobalHotkeyManager.VK_BROWSER_BACK, () => true, ctrlDown, out sup);
+            Assert(act == null && !sup, "Ctrl+VK_BROWSER_BACK should not trigger plain hover prev");
+
+            var kbBindings = new List<HotkeyBinding>
+            {
+                new HotkeyBinding { ActionId = "Mute", KeyCode = GlobalHotkeyManager.VK_BROWSER_BACK, Suppress = false },
+            };
+            mgr.Configure(kbBindings, true);
+            act = mgr.ProcessKeyMessage(GlobalHotkeyManager.VK_BROWSER_BACK, () => true, noKeys, out sup);
+            Assert(act == "Mute" && !sup, "Global VK_BROWSER_BACK binding should win without falling back to hover Prev");
+        }
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+    private static void TestInAppMouseBackForward()
+    {
+        const int WM_NCXBUTTONDOWN = 0x00AB;
+        const int WM_XBUTTONDOWN = 0x020B;
+        const int WM_XBUTTONUP = 0x020C;
+        const int WM_XBUTTONDBLCLK = 0x020D;
+        const int WM_APPCOMMAND = 0x0319;
+        IntPtr X1 = new IntPtr(1 << 16);
+        IntPtr X2 = new IntPtr(2 << 16);
+        IntPtr APP_BACK_MOUSE = new IntPtr((0x8000 | 1) << 16);
+        IntPtr APP_FWD_MOUSE = new IntPtr((0x8000 | 2) << 16);
+        IntPtr APP_BACK_OEM = new IntPtr((0x1000 | 1) << 16);
+        IntPtr APP_FWD_OEM = new IntPtr((0x1000 | 2) << 16);
+
+        var actions = new List<string>();
+        using (var form = new MainForm())
+        {
+            form.SkipSaveOnCloseForTest = true;
+            form.ActionObserverForTest = act => actions.Add(act);
+            form.Show();
+            Application.DoEvents();
+            form.HotkeysForTest.Configure(new List<HotkeyBinding>(), false);
+
+            // 1. Posted WM_XBUTTONDOWN/UP on form & child controls via IMessageFilter (must fire once, no APPCOMMAND double-fire)
+            actions.Clear();
+            PostMessage(form.Handle, WM_XBUTTONDOWN, X1, IntPtr.Zero);
+            PostMessage(form.Handle, WM_XBUTTONUP, X1, IntPtr.Zero);
+            PostMessage(form.PlaylistViewForTest.Handle, WM_XBUTTONDOWN, X2, IntPtr.Zero);
+            PostMessage(form.PlaylistViewForTest.Handle, WM_XBUTTONUP, X2, IntPtr.Zero);
+            PostMessage(form.SpectrumForTest.Handle, WM_XBUTTONDOWN, X1, IntPtr.Zero);
+            PostMessage(form.SpectrumForTest.Handle, WM_XBUTTONUP, X1, IntPtr.Zero);
+            Application.DoEvents();
+            Assert(string.Join(",", actions.ToArray()) == "Prev,Next,Prev",
+                "Posted WM_XBUTTONDOWN to form/children expected Prev,Next,Prev, got: " + string.Join(",", actions.ToArray()));
+
+            // 2. Rapid double-click (WM_XBUTTONDBLCLK) must still advance/rewind track
+            actions.Clear();
+            PostMessage(form.PlaylistViewForTest.Handle, WM_XBUTTONDBLCLK, X2, IntPtr.Zero);
+            PostMessage(form.PlaylistViewForTest.Handle, WM_XBUTTONUP, X2, IntPtr.Zero);
+            PostMessage(form.PlaylistViewForTest.Handle, WM_XBUTTONDBLCLK, X1, IntPtr.Zero);
+            PostMessage(form.PlaylistViewForTest.Handle, WM_XBUTTONUP, X1, IntPtr.Zero);
+            Application.DoEvents();
+            Assert(string.Join(",", actions.ToArray()) == "Next,Prev",
+                "WM_XBUTTONDBLCLK expected Next,Prev, got: " + string.Join(",", actions.ToArray()));
+
+            // 3. Non-client title-bar XButton click (WM_NCXBUTTONDOWN) via SendMessage
+            actions.Clear();
+            IntPtr r1 = SendMessage(form.Handle, WM_NCXBUTTONDOWN, new IntPtr((1 << 16) | 2), IntPtr.Zero);
+            IntPtr r2 = SendMessage(form.Handle, WM_NCXBUTTONDOWN, new IntPtr((2 << 16) | 2), IntPtr.Zero);
+            Assert(r1 == (IntPtr)1 && r2 == (IntPtr)1, "WM_NCXBUTTONDOWN should return 1 (handled)");
+            Assert(string.Join(",", actions.ToArray()) == "Prev,Next",
+                "WM_NCXBUTTONDOWN expected Prev,Next, got: " + string.Join(",", actions.ToArray()));
+
+            // 4. Direct SendMessage WM_XBUTTONDOWN on MainForm and WM_APPCOMMAND bubbling from child controls
+            actions.Clear();
+            Assert(SendMessage(form.Handle, WM_XBUTTONDOWN, X1, IntPtr.Zero) == (IntPtr)1, "Direct WM_XBUTTONDOWN X1 on form should be handled");
+            Assert(SendMessage(form.Handle, WM_XBUTTONDOWN, X2, IntPtr.Zero) == (IntPtr)1, "Direct WM_XBUTTONDOWN X2 on form should be handled");
+            Assert(SendMessage(form.PlaylistViewForTest.Handle, WM_APPCOMMAND, form.PlaylistViewForTest.Handle, APP_BACK_MOUSE) == (IntPtr)1,
+                "Child PlaylistView WM_APPCOMMAND back should bubble to MainForm");
+            Assert(SendMessage(form.SpectrumForTest.Handle, WM_APPCOMMAND, form.SpectrumForTest.Handle, APP_FWD_MOUSE) == (IntPtr)1,
+                "Child Spectrum WM_APPCOMMAND forward should bubble to MainForm");
+            Assert(string.Join(",", actions.ToArray()) == "Prev,Next,Prev,Next",
+                "Direct WM_XBUTTONDOWN & child WM_APPCOMMAND bubble expected Prev,Next,Prev,Next, got: " + string.Join(",", actions.ToArray()));
+
+            // 5. Direct WM_APPCOMMAND (e.g. Logi Options+ / G HUB / multimedia drivers)
+            actions.Clear();
+            Assert(SendMessage(form.Handle, WM_APPCOMMAND, form.Handle, APP_BACK_MOUSE) == (IntPtr)1, "WM_APPCOMMAND back mouse should be handled");
+            Assert(SendMessage(form.Handle, WM_APPCOMMAND, form.Handle, APP_FWD_MOUSE) == (IntPtr)1, "WM_APPCOMMAND fwd mouse should be handled");
+            Assert(SendMessage(form.Handle, WM_APPCOMMAND, form.Handle, APP_BACK_OEM) == (IntPtr)1, "WM_APPCOMMAND back oem should be handled");
+            Assert(SendMessage(form.Handle, WM_APPCOMMAND, form.Handle, APP_FWD_OEM) == (IntPtr)1, "WM_APPCOMMAND fwd oem should be handled");
+            Assert(string.Join(",", actions.ToArray()) == "Prev,Next,Prev,Next",
+                "WM_APPCOMMAND expected Prev,Next,Prev,Next, got: " + string.Join(",", actions.ToArray()));
+
+            // 6. BrowserBack / BrowserForward via ProcessCmdKey (e.g. mouse drivers mapping to VK_BROWSER_*)
+            actions.Clear();
+            var procCmdKey = typeof(MainForm).GetMethod("ProcessCmdKey", BindingFlags.NonPublic | BindingFlags.Instance);
+            var dummyMsg = new Message();
+            object[] argsBack = new object[] { dummyMsg, Keys.BrowserBack };
+            object[] argsFwd = new object[] { dummyMsg, Keys.BrowserForward };
+            Assert((bool)procCmdKey.Invoke(form, argsBack), "ProcessCmdKey should handle Keys.BrowserBack");
+            Assert((bool)procCmdKey.Invoke(form, argsFwd), "ProcessCmdKey should handle Keys.BrowserForward");
+            Assert(string.Join(",", actions.ToArray()) == "Prev,Next",
+                "ProcessCmdKey BrowserBack/Forward expected Prev,Next, got: " + string.Join(",", actions.ToArray()));
+
+            // 7. Suspended manager (capturing a hotkey in GlobalHotkeysDialog) must suppress in-app nav
+            actions.Clear();
+            form.HotkeysForTest.Suspended = true;
+            PostMessage(form.Handle, WM_XBUTTONDOWN, X1, IntPtr.Zero);
+            Application.DoEvents();
+            SendMessage(form.Handle, WM_APPCOMMAND, form.Handle, APP_FWD_MOUSE);
+            Assert(!(bool)procCmdKey.Invoke(form, argsBack), "ProcessCmdKey must not steal BrowserBack when suspended");
+            Assert(actions.Count == 0, "Suspended manager must not fire in-app mouse nav (got " + actions.Count + ")");
+            form.HotkeysForTest.Suspended = false;
+
+            // 8. Global unsuppressed XButton1 binding must not double-fire in-app Prev
+            actions.Clear();
+            form.HotkeysForTest.Configure(new List<HotkeyBinding>
+            {
+                new HotkeyBinding { ActionId = "Mute", MouseButton = "XButton1", Suppress = false },
+            }, true);
+            PostMessage(form.Handle, WM_XBUTTONDOWN, X1, IntPtr.Zero);
+            Application.DoEvents();
+            SendMessage(form.Handle, WM_APPCOMMAND, form.Handle, APP_BACK_MOUSE);
+            Assert(actions.Count == 0, "Unmodified global XButton1 binding must prevent in-app Prev double-fire (got " + actions.Count + ")");
+            form.HotkeysForTest.Configure(new List<HotkeyBinding>(), false);
+        }
+
+        // 9. Verify real WH_MOUSE_LL runs on a dedicated background thread (never the UI thread) and shuts down cleanly
+        uint uiTid = GetCurrentThreadId();
+        GlobalHotkeyManager.DisableInTests = false;
+        try
+        {
+            using (var host = new Form())
+            using (var mgr = new GlobalHotkeyManager(host, _ => { }))
+            {
+                host.Show();
+                Application.DoEvents();
+                mgr.Configure(new List<HotkeyBinding>(), false);
+                Assert(mgr.HookThreadIdForTest != 0, "Dedicated hook thread should start when hover mouse nav is enabled");
+                Assert(mgr.HookThreadIdForTest != uiTid, "Hook thread must be separate from UI thread so UI stalls cannot drop WH_MOUSE_LL");
+                Assert(mgr.HasMouseHookForTest, "WH_MOUSE_LL should be installed on the dedicated hook thread");
+            }
+        }
+        finally
+        {
+            GlobalHotkeyManager.DisableInTests = true;
         }
     }
 
