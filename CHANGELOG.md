@@ -2,7 +2,7 @@
 
 Items under **Unreleased** become the next release's notes.
 
-## Unreleased (since v1.0)
+## v1.01 (2026-12-31)
 
 - **Windows — Fix mouse Back/Forward buttons inside the app:** moved low-level mouse/keyboard hooks onto a dedicated background message-pump thread (so UI-thread stalls can no longer cause Windows to silently drop the hook), and added direct in-app handling for `WM_XBUTTONDOWN`/`WM_XBUTTONDBLCLK`/`WM_NCXBUTTONDOWN`, `WM_APPCOMMAND` (`BrowserBackward`/`BrowserForward`), and `BrowserBack`/`BrowserForward` keys (covering mouse software like Logi Options+ and G HUB as well as rapid double-clicks and title-bar clicks without double-firing).
 
